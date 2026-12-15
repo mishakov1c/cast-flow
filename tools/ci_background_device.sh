@@ -11,6 +11,8 @@ cleanup() {
     adb shell input keyevent KEYCODE_WAKEUP >/dev/null 2>&1 || true
     adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
     adb logcat -d -b crash > "$out/crash.txt" 2>&1 || true
+    adb logcat -d -b main -b system -t 800 2>&1 |
+        grep -Ei 'ForegroundService|Castflow|podcastprototype|Permission Denial|ActivityManager.*(foreground|background)'         > "$out/foreground-diagnostics.txt" || true
     adb shell dumpsys media_session > "$out/media-session.txt" 2>&1 || true
 }
 trap cleanup EXIT

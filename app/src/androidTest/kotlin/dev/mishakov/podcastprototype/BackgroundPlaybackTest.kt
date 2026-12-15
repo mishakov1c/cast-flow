@@ -124,9 +124,15 @@ class BackgroundPlaybackTest {
     private fun episode(suffix: String) = Podcast.Episode("https://example.invalid/$suffix.xml",
         "CI synthetic", "Background $suffix", "https://example.invalid/$suffix.wav", 90, 1, "Synthetic audio")
 
+    private inline fun useLibrary(block: (Library) -> Unit) {
+        // SQLiteOpenHelper does not implement AutoCloseable on Android 28.
+        val store = Library(context)
+        try { block(store) } finally { store.close() }
+    }
+
     private fun add(ep: Podcast.Episode) {
         assertTrue(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
-        Library(context).use { it.save(Podcast(ep.source, ep.show, listOf(ep)), false) }
+        useLibrary { it.save(Podcast(ep.source, ep.show, listOf(ep)), false) }
     }
 
     private fun cleanup(ep: Podcast.Episode) {
@@ -137,7 +143,7 @@ class BackgroundPlaybackTest {
         onMain { it.disk.execute { applied.countDown() } }
         assertTrue(applied.await(8, java.util.concurrent.TimeUnit.SECONDS))
         EpisodeDownloads.get(context).delete(ep)
-        Library(context).use { it.remove(ep.source) }
+        useLibrary { it.remove(ep.source) }
     }
 
     @Test fun networkPlaybackSurvivesHomeSleepAndSystemControls() {
@@ -239,13 +245,22 @@ class BackgroundPlaybackTest {
         try {
             var scenario = ActivityScenario.launch(MainActivity::class.java)
             try {
-                waitFor("Downloads UI did not load") {
+                waitFor("Downloads UI did not become an interactive foreground window") {
                     var ready = false
-                    scenario.onActivity { ready = it.ready }
-                    ready
+                    scenario.onActivity { ready = it.ready && it.hasWindowFocus() }
+                    ready && power.isInteractive
                 }
                 scenario.onActivity { app -> app.requestDownload(ep, synthetic) }
-                waitFor("The explicit private download failed") { downloads.view(ep).mode == TransferMode.READY }
+                try {
+                    waitFor("The explicit private download failed") {
+                        val status = downloads.view(ep)
+                        if (status.mode == TransferMode.FAILED) fail("Private download refused: " + status.reason + "; transport hits=" + hits.get())
+                        status.mode == TransferMode.READY
+                    }
+                } catch (e: AssertionError) {
+                    throw AssertionError("Download status=" + downloads.view(ep) + "; hits=" + hits.get() +
+                        "; interactive=" + power.isInteractive, e)
+                }
                 assertEquals(1, hits.get())
                 assertNotNull(downloads.offline(ep))
                 scenario.onActivity { app ->
