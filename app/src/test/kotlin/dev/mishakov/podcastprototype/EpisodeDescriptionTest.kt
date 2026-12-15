@@ -40,6 +40,7 @@ class EpisodeDescriptionTest {
         val description = "<description>Short</description>"
         assertEquals("Long", episode(description + "<content:encoded><![CDATA[<p>Long</p>]]></content:encoded>").description)
         assertEquals("Short", episode(description + "<content:encoded><![CDATA[<img src='https://example.invalid'>]]></content:encoded>").description)
+        assertEquals("Plain one\n\nPlain two", episode("<description>Plain one&#10;&#10;Plain two</description>").description)
         assertEquals("", episode("").description)
     }
 

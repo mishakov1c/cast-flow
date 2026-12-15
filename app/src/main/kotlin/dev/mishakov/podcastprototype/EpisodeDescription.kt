@@ -13,6 +13,7 @@ internal object EpisodeDescription {
         "rsquo" to "’", "lsquo" to "‘", "ldquo" to "“", "rdquo" to "”", "bull" to "•")
     private val unsafe = Regex("[\\p{Cc}\\p{Cf}&&[^\\r\\n\\t]]")
     private val spacing = Regex("[\\p{Zs}\\t ]+")
+    private val htmlSpacing = Regex("[\\r\\n\\t ]+")
     private val breaks = Regex("\\n{3,}")
 
     fun plain(raw: CharSequence): String {
@@ -20,8 +21,12 @@ internal object EpisodeDescription {
         val output = StringBuilder()
         val suppressed = ArrayDeque<String>()
         var cursor = 0
+        var hasMarkup = false
         fun appendText(text: String) {
-            output.append(entity.replace(text) { m ->
+            // In markup, source indentation is a space, not another visible line break.
+            // Preserve author-written paragraphs when the description is plain text.
+            val segment = if (hasMarkup) text.replace(htmlSpacing, " ") else text
+            output.append(entity.replace(segment) { m ->
                 val key = m.groupValues[1]
                 val code = when {
                     key.startsWith("#x") -> key.drop(2).toIntOrNull(16)
@@ -66,6 +71,7 @@ internal object EpisodeDescription {
             if (end == input.length) break
             if (input[end] == '<') { scan = end; continue }
             val selfClosing = input.getOrNull(end - 1) == '/'
+            hasMarkup = true
             if (suppressed.isEmpty()) appendText(input.substring(cursor, start))
             cursor = end + 1
             scan = cursor
