@@ -183,7 +183,7 @@ public class LaunchTest {
         try(ActivityController<SampleActivity> controller = Robolectric.buildActivity(SampleActivity.class).setup()) {
             SampleActivity a = controller.get();
             waitFor(()->a.ready);
-            shadowOf(a.getSystemService(AudioManager.class)).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
+            shadowOf(a.getApplicationContext().getSystemService(AudioManager.class)).setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED);
             assertEquals(0,a.feedHits.get());
             assertEquals(0,a.mediaHits.get());
             field(a).setText(FEED);

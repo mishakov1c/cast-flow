@@ -17,8 +17,12 @@ internal class PlaybackRuntime private constructor(private val context: Context)
     companion object {
         private var instance: PlaybackRuntime? = null
 
-        fun get(context: Context): PlaybackRuntime = instance ?: PlaybackRuntime(context.applicationContext).also {
-            instance = it
+        fun get(context: Context): PlaybackRuntime {
+            val application = context.applicationContext
+            // Activity and Service must share exactly this Application's store.
+            // An isolated Application (e.g. a test profile) must not inherit it.
+            return instance?.takeIf { it.context === application }
+                ?: PlaybackRuntime(application).also { instance = it }
         }
     }
 

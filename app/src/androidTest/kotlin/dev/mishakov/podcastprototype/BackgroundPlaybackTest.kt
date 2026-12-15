@@ -168,7 +168,7 @@ class BackgroundPlaybackTest {
                     playState(PlaybackState.STATE_PLAYING) && realPosition() > 300
                 }
                 val controller = MediaController(context, requireNotNull(token(assertForegroundStatus())))
-                assertEquals(ep.title, controller.metadata.getString(MediaMetadata.METADATA_KEY_TITLE))
+                assertEquals(ep.title, requireNotNull(controller.metadata).getString(MediaMetadata.METADATA_KEY_TITLE))
                 assertTrue(hits.get() > 0)
                 val previous = realPosition()
                 shell("input keyevent KEYCODE_HOME")
@@ -259,7 +259,7 @@ class BackgroundPlaybackTest {
                     playState(PlaybackState.STATE_PLAYING) && realPosition() > 500
                 }
                 val controller = MediaController(context, requireNotNull(token(assertForegroundStatus())))
-                assertEquals(2f, controller.playbackState.playbackSpeed, 0.001f)
+                assertEquals(2f, requireNotNull(controller.playbackState).playbackSpeed, 0.001f)
                 val before = realPosition()
                 scenario.close()
                 shell("input keyevent KEYCODE_SLEEP")
