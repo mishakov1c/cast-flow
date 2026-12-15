@@ -75,11 +75,11 @@ import sqlite3
 import sys
 
 with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
-    assert db.execute('PRAGMA user_version').fetchone() == (3,)
+    assert db.execute('PRAGMA user_version').fetchone() == (4,)
     assert db.execute('PRAGMA quick_check').fetchone() == ('ok',)
-    assert db.execute('SELECT name FROM podcasts').fetchall() == [('CI Migration',)]
-    assert db.execute('SELECT name,lastMs,touched,description,listened FROM episodes').fetchall() == [
-        ('CI PCM', 8765, 1700000001000, '', 0)
+    assert db.execute('SELECT name,artwork FROM podcasts').fetchall() == [('CI Migration', '')]
+    assert db.execute('SELECT name,lastMs,touched,description,listened,artwork FROM episodes').fetchall() == [
+        ('CI PCM', 8765, 1700000001000, '', 0, '')
     ]
 print('PASS installed launcher reads the historical v1 schema and migrates position without losing data.')
 PY

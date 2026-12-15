@@ -21,6 +21,9 @@ object Rss {
     private val utcSuffix = Regex(" UTC$", RegexOption.IGNORE_CASE)
     private val controls = Regex("[\\p{Cntrl}\\u202A-\\u202E\\u2066-\\u2069]+")
     private val spaces = Regex("\\s+")
+    private const val ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+    private const val ITUNES_HTTPS = "https://www.itunes.com/dtds/podcast-1.0.dtd"
+    private const val MEDIA = "http://search.yahoo.com/mrss/"
 
     @JvmStatic
     @Throws(Problem::class)
@@ -63,8 +66,8 @@ object Rss {
         if (reader.items.isEmpty()) throw Problem(Problem.EMPTY)
         return Podcast(url, reader.show, reader.items.map {
             Podcast.Episode(url, reader.show, it.title.ifEmpty { "Выпуск без названия" },
-                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description })
-        })
+                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description }, it.artwork.url)
+        }, reader.artwork.url)
     }
 
     @JvmStatic
@@ -102,6 +105,23 @@ object Rss {
         var published = 0L
         var description = ""
         var encoded = ""
+        val artwork = Art()
+    }
+
+    private class Art {
+        var itunes = ""
+        var media = ""
+        var rss = ""
+        val url get() = itunes.ifEmpty { media.ifEmpty { rss } }
+
+        fun collect(uri: String, name: String, attrs: Attributes) {
+            when {
+                name == "image" && (uri == ITUNES || uri == ITUNES_HTTPS) && itunes.isEmpty() ->
+                    itunes = Link.artworkOrEmpty(attrs.getValue("", "href"))
+                name == "thumbnail" && uri == MEDIA && media.isEmpty() ->
+                    media = Link.artworkOrEmpty(attrs.getValue("", "url"))
+            }
+        }
     }
 
     private class Reader : DefaultHandler() {
@@ -110,6 +130,7 @@ object Rss {
         private val text = StringBuilder()
         var channel = false
         var show = ""
+        val artwork = Art()
         var failure: String? = null
         private var inChannel = false
         private var depth = 0
@@ -117,6 +138,8 @@ object Rss {
         private var recording = 0
         private var field = ""
         private var item: Item? = null
+        private var showImage = false
+        private var mediaGroup = false
 
         private fun reject(reason: String): Nothing {
             failure = reason
@@ -138,11 +161,17 @@ object Rss {
                     channel = true
                     inChannel = true
                 }
-                inChannel && depth == 3 && plain -> {
-                    if (name == "title") begin("show")
-                    else if (name == "item" && items.size < MAX_ITEMS) item = Item()
+                inChannel && depth == 3 -> {
+                    when {
+                        plain && name == "title" -> begin("show")
+                        plain && name == "item" && items.size < MAX_ITEMS -> item = Item()
+                        plain && name == "image" -> showImage = true
+                        else -> artwork.collect(uri, name, attrs)
+                    }
                 }
-                depth == 4 -> item?.let { current ->
+                inChannel && depth == 4 && showImage && plain && name == "url" && artwork.rss.isEmpty() ->
+                    begin("show-artwork")
+                inChannel && depth == 4 -> item?.let { current ->
                     when {
                         plain && (name == "title" || name == "pubDate") -> begin(name)
                         plain && name == "description" -> begin("description")
@@ -156,9 +185,11 @@ object Rss {
                                 // An unusable enclosure does not invalidate other episodes.
                             }
                         }
-                        else -> Unit
+                        name == "group" && uri == MEDIA -> mediaGroup = true
+                        else -> current.artwork.collect(uri, name, attrs)
                     }
                 }
+                inChannel && depth == 5 && mediaGroup -> item?.artwork?.collect(uri, name, attrs)
             }
         }
 
@@ -177,7 +208,9 @@ object Rss {
 
         override fun characters(buffer: CharArray, start: Int, count: Int) {
             if (recording == 0) return
-            val limit = if (descriptionField) EpisodeDescription.RAW_LIMIT else 1024
+            val limit = if (descriptionField) EpisodeDescription.RAW_LIMIT
+                else if (field == "show-artwork") Link.MAX_CHARS + 1
+                else 1024
             if (text.length < limit) text.append(buffer, start, minOf(count, limit - text.length))
         }
 
@@ -192,13 +225,16 @@ object Rss {
                     "duration" -> item?.seconds = duration(value)
                     "description" -> if (value.isNotEmpty()) item?.description = value
                     "encoded" -> if (value.isNotEmpty()) item?.encoded = value
+                    "show-artwork" -> artwork.rss = Link.artworkOrEmpty(text.toString())
                 }
                 recording = 0
             }
             if (depth == 3) {
+                showImage = false
                 item?.let { if (it.audio.isNotEmpty() && audio.add(it.audio)) items.add(it) }
                 item = null
             }
+            if (depth == 4) mediaGroup = false
             if (depth == 2) inChannel = false
             depth--
         }

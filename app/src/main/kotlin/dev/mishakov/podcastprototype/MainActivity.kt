@@ -39,6 +39,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private val store get() = audio.store
     private val disk get() = audio.disk
     private lateinit var transport: Transport
+    private lateinit var artwork: ArtworkLoader
     internal lateinit var audio: PlaybackRuntime
         private set
     private lateinit var screen: Screen
@@ -114,6 +115,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
         audio = PlaybackRuntime.get(this)
         transport = createTransport()
+        artwork = ArtworkLoader(this, transport)
         downloads = EpisodeDownloads.get(this)
         screen = Screen(this, shell, design)
         opml = OpmlUi(this, store, disk) { updated ->
@@ -147,6 +149,7 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
+        artwork.visible = true
         downloads.addListener(transferChanged)
         if (ready) {
             screen.bindDownload("", true)
@@ -156,12 +159,14 @@ open class MainActivity : Activity(), Playback.Listener {
 
     override fun onStop() {
         visible = false
+        artwork.visible = false
         downloads.removeListener(transferChanged)
         super.onStop()
     }
 
     override fun onDestroy() {
         disposed = true
+        artwork.close()
         cancel()
         audio.unwatch(this)
         requests.shutdownNow()
@@ -474,6 +479,20 @@ open class MainActivity : Activity(), Playback.Listener {
             }.show()
     }
 
+    internal fun showArtwork(show: Podcast): Design.Artwork =
+        Design.Artwork(this, show.title, false).also {
+            artwork.bind(it, "", show.artwork, download = !offlineShelf)
+        }
+
+    internal fun episodeArtwork(episode: Podcast.Episode, shown: Boolean): Design.Artwork {
+        val show = library.shows[episode.source]
+        val current = show?.episodes?.firstOrNull { it.same(episode) } ?: episode
+        val mayDownload = shown && !offlineShelf && downloads.view(episode).mode != TransferMode.READY
+        return Design.Artwork(this, episode.show, false).also {
+            artwork.bind(it, current.artwork, show?.artwork.orEmpty(), download = mayDownload)
+        }
+    }
+
     internal fun describe(episode: Podcast.Episode) {
         val d = Design(this)
         val scroll = ScrollView(this)
@@ -486,7 +505,17 @@ open class MainActivity : Activity(), Playback.Listener {
             setTextIsSelectable(true)
             setPadding(d.dp(24), d.dp(8), d.dp(24), d.dp(16))
         }
-        scroll.addView(copy)
+        val show = library.shows[episode.source]
+        val current = show?.episodes?.firstOrNull { it.same(episode) } ?: episode
+        if (current.artwork.isNotEmpty() || !show?.artwork.isNullOrEmpty()) {
+            val content = d.box(false)
+            d.gap(content, 8)
+            val art = d.add(content, episodeArtwork(episode, shown = true), 108, 108)
+            (art.layoutParams as android.widget.LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
+            d.gap(content, 6)
+            d.line(content, copy)
+            scroll.addView(content)
+        } else scroll.addView(copy)
         AlertDialog.Builder(this).setTitle(episode.title).setView(scroll)
             .setPositiveButton("Закрыть", null).show()
     }

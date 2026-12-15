@@ -98,7 +98,7 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         val size = maxOf(84, minOf(available, 312, (config.screenHeightDp * 0.34f).roundToInt()))
         body.gravity = Gravity.CENTER_HORIZONTAL
         d.gap(body, 8)
-        d.add(body, Design.Artwork(app, ep.show, false), size, size)
+        d.add(body, app.episodeArtwork(ep, shown = true), size, size)
         d.gap(body, 22)
         title = d.line(body, d.title(ep.title, 22, d.text, 4))
         title.gravity = Gravity.CENTER
@@ -162,7 +162,7 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         if (bound !== ep && mini != null) {
             title.text = ep.title
             artwork.removeAllViews()
-            d.add(artwork, Design.Artwork(app, ep.show, false), 44, 44)
+            d.add(artwork, app.episodeArtwork(ep, shown = false), 44, 44)
             (artwork.parent as View).contentDescription = "Открыть плеер: " + ep.title
         }
         bound = ep
