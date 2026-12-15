@@ -1,6 +1,6 @@
 <resources>
-    <string name="app_name">AwesomeCast</string>
-    <string name="app_name_beta">AwesomeCast Beta</string>
+    <string name="app_name">Castflow</string>
+    <string name="app_name_beta">Castflow</string>
     <string name="progress_line">%1$s\u00A0 · \u00A0%2$s</string>
     <color name="background">#F7F7FA</color>
     <color name="accent">#5942C7</color>

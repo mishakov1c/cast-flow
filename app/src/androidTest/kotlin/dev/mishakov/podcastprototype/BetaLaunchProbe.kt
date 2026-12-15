@@ -32,6 +32,7 @@ class BetaLaunchProbe {
         val probe = InstrumentationRegistry.getInstrumentation()
         val context = probe.targetContext
         assertEquals("dev.mishakov.awesomecast", context.packageName)
+        assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         assertFalse("The tested APK must be the release, not a debug substitute",
             context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
         assertTrue(InstrumentationRegistry.getArguments().getString("upgradeFixture") == "true")

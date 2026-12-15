@@ -34,7 +34,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private companion object {
         // Serialize position writes, close and reopen across Activity recreation.
         val disk = Executors.newSingleThreadExecutor()
-        const val RELEASES = "https://github.com/mishakov1c/awesome-cast/releases"
+        const val RELEASES = "https://github.com/mishakov1c/cast-flow/releases"
     }
 
     private val requests = Executors.newFixedThreadPool(2)
@@ -422,7 +422,7 @@ open class MainActivity : Activity(), Playback.Listener {
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
         AlertDialog.Builder(this).setTitle("О приложении")
-            .setMessage("AwesomeCast " + version + "\n\n" +
+            .setMessage(getString(R.string.app_name) + " " + version + "\n\n" +
                 "Релизы в приватном репозитории. Браузер откроет список версий; " +
                 "может понадобиться вход в GitHub. Сравните версию здесь с последней на странице.")
             .setPositiveButton("Проверить в GitHub") { _, _ ->
