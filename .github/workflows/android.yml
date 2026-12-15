@@ -70,6 +70,7 @@ jobs:
           script: |
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe,dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe :app:connectedDebugAndroidTest :app:assembleRelease
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
+            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:signingReport > "$RUNNER_TEMP/castflow-debug-signing-report.txt"
             bash tools/ci_verify_beta_upgrade.sh
 
       - name: Require device cases and verify both APK identities

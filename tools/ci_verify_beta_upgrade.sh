@@ -94,16 +94,53 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) 
 print('PASS installed launcher reads the historical v1 schema and migrates position without losing data.')
 PY
 
-# Reuse only the disposable debug key Gradle already created during this job.
-# Never read a production keystore or create/sign a publishable release here.
+# Use only a runner disposable certificate. Never read a production keystore
+# or create/sign a publishable release here.
 umask 077
-fixture_key="${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"
-test -f "$fixture_key"
-test "$(cert "$candidate")" != "$production_fingerprint"
+report="$RUNNER_TEMP/castflow-debug-signing-report.txt"
+debug_field() {
+    awk -v key="$1: " '
+        /^Variant: / { debug = ($0 == "Variant: debug"); next }
+        debug && index($0, key) == 1 { print substr($0, length(key) + 1); exit }
+    ' "$report"
+}
+fixture_key="$(debug_field Store)"
+fixture_alias="$(debug_field Alias)"
+debug_fingerprint="$(cert "$candidate")"
+reported_fingerprint="$(debug_field SHA-256 | tr -d ':\r' | tr '[:upper:]' '[:lower:]')"
+[[ "$debug_fingerprint" =~ ^[0-9a-f]{64}$ && "$debug_fingerprint" != "$production_fingerprint" ]] ||
+    { echo 'Expected a disposable debug APK certificate, not production'; exit 1; }
+if [[ -n "$fixture_key" && -f "$fixture_key" ]]; then
+    [[ "$fixture_key" == /* && "${fixture_alias,,}" == androiddebugkey &&
+        "$reported_fingerprint" == "$debug_fingerprint" ]] ||
+        { echo 'Gradle debug signing report does not match the debug APK'; exit 1; }
+    fixture_key="$(realpath -e -- "$fixture_key")"
+    [[ "$fixture_key" == "$HOME/"* || "$fixture_key" == "$RUNNER_TEMP/"* || "$fixture_key" == "$GITHUB_WORKSPACE/"* ]] ||
+        { echo 'Gradle debug signing store is outside the isolated runner'; exit 1; }
+    sign_args=(--ks "$fixture_key" --ks-key-alias "$fixture_alias" --ks-pass pass:android --key-pass pass:android)
+    fixture_fingerprint="$debug_fingerprint"
+    echo 'PASS reusing the Gradle runner-only test certificate, not production.'
+else
+    # Some hosted images use a debug signer with no reusable signing store.
+    # Create a disposable test key only in this job and never include it in outputs.
+    fixture_dir="$(mktemp -d "$RUNNER_TEMP/castflow-upgrade-test.XXXXXX")"
+    trap 'rm -f -- "$fixture_dir/lab.p12"; rmdir -- "$fixture_dir"' EXIT
+    export CASTFLOW_LAB_PASS
+    CASTFLOW_LAB_PASS="$(openssl rand -hex 24)"
+    keytool -genkeypair -storetype PKCS12 -keystore "$fixture_dir/lab.p12" \
+        -alias upgrade-lab -keyalg RSA -keysize 2048 -validity 2 \
+        -dname 'CN=Castflow disposable CI' -storepass:env CASTFLOW_LAB_PASS
+    sign_args=(--ks "$fixture_dir/lab.p12" --ks-key-alias upgrade-lab --ks-pass env:CASTFLOW_LAB_PASS)
+    fixture_fingerprint=''
+    echo 'Using a short-lived upgrade-only signer because Gradle reported no available test store.'
+fi
 sign_fixture() {
-    "$signer" sign --ks "$fixture_key" --ks-key-alias androiddebugkey \
-        --ks-pass pass:android --key-pass pass:android --out "$2" "$1"
-    test "$(cert "$2")" = "$(cert "$candidate")"
+    local actual
+    "$signer" sign "${sign_args[@]}" --out "$2" "$1"
+    actual="$(cert "$2")"
+    [[ "$actual" =~ ^[0-9a-f]{64}$ && "$actual" != "$production_fingerprint" ]]
+    if [[ -z "$fixture_fingerprint" ]]; then fixture_fingerprint="$actual"; fi
+    test "$actual" = "$fixture_fingerprint"
 }
 sign_fixture "$previous1" "$proof/prior1-fixture.apk"
 sign_fixture "$previous2" "$proof/prior2-fixture.apk"
