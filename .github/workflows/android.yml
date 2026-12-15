@@ -30,6 +30,31 @@ jobs:
       - name: Install pinned SDK
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
 
+      # Boot before downloading Robolectric's JVM images. The emulator checks for
+      # space for a full userdata image even when it creates a sparse file.
+      - name: Give this disposable runner access to KVM
+        run: sudo chown "$USER" /dev/kvm
+
+      - name: Launch APK and play synthetic PCM through Android MediaPlayer
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: test
+          # The default Pixel partition can exceed the space left on private runners.
+          disk-size: 2048M
+          # avdmanager may already supply this key; the runner appends a second
+          # value. Give every entry the same size in this job's new test AVD.
+          pre-emulator-launch-script: |
+            df -h "$HOME"
+            sed -i -E 's/^disk[.]dataPartition[.]size[[:space:]]*=.*/disk.dataPartition.size=2048M/' "$ANDROID_AVD_HOME/test.avd/config.ini"
+            grep -F 'disk.dataPartition.size=2048M' "$ANDROID_AVD_HOME/test.avd/config.ini"
+          emulator-boot-timeout: 360
+          disable-animations: true
+          script: gradle --console=plain :app:connectedDebugAndroidTest
+
       - name: JVM tests, Robolectric, lint and test builds
         run: |
           set -euo pipefail
@@ -60,21 +85,6 @@ jobs:
           assert len(shots) == 6 and all(s.stat().st_size > 0 for s in shots)
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY
-
-      - name: Give this disposable runner access to KVM
-        run: sudo chown "$USER" /dev/kvm
-
-      - name: Launch APK and play synthetic PCM through Android MediaPlayer
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          profile: pixel_6
-          # The default Pixel partition can exceed the space left on private runners.
-          disk-size: 2048M
-          disable-animations: true
-          script: gradle --console=plain :app:connectedDebugAndroidTest
 
       - name: Require both device cases and verify APK identity
         run: |
