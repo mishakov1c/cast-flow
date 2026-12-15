@@ -10,6 +10,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
 import java.net.HttpURLConnection
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -159,6 +161,39 @@ class DevicePlaybackTest {
                 }
             }
         }
+    }
+
+    @Test fun largeCompressedRssUsesAndroidSaxAndDoesNotOpenEnclosures() {
+        val feed = "https://fixture.invalid/large.xml"
+        val track = "https://fixture.invalid/1.mp3"
+        val requests = AtomicInteger()
+        val payload = ByteArrayOutputStream().also { bytes ->
+            GZIPOutputStream(bytes).use { zip ->
+                zip.write(("<rss version='2.0'><channel><title>Fixture</title>" +
+                    "<item><title>Only audio metadata</title><enclosure type='audio/mpeg' url='$track'/></item>").toByteArray())
+                val chunk = ByteArray(16 * 1024) { 'x'.code.toByte() }
+                val prefix = "<extra><![CDATA[".toByteArray()
+                val suffix = "]]></extra>".toByteArray()
+                repeat(640) { zip.write(prefix); zip.write(chunk); zip.write(suffix) }
+                zip.write("</channel></rss>".toByteArray())
+            }
+        }.toByteArray()
+        val transport = Transport(Transport.Connector { url ->
+            assertEquals(feed, url.toString())
+            requests.incrementAndGet()
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "application/rss+xml"
+                override fun getContentEncoding() = "gzip"
+                override fun getContentLengthLong() = payload.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(payload)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        assertEquals(track, transport.feed(feed).episodes.single().audio)
+        assertEquals(1, requests.get())
     }
 
     @Test fun anUnavailableAutoNextFileNeverStartsNetwork() {

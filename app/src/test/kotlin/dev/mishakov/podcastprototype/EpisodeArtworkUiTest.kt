@@ -8,6 +8,7 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import android.widget.ScrollView
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
@@ -94,6 +95,32 @@ class EpisodeArtworkUiTest {
     private fun pixel(root: View): Int? = descendants(root).filterIsInstance<Design.Artwork>()
         .firstNotNullOfOrNull { it.thumbnail?.getPixel(0, 0) }
 
+    private fun layout(root: View) {
+        val metrics = root.resources.displayMetrics
+        val width = root.width.takeIf { it > 0 } ?: metrics.widthPixels
+        val height = root.height.takeIf { it > 0 } ?: metrics.heightPixels
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, width, height)
+        shadowOf(Looper.getMainLooper()).idleFor(35, TimeUnit.MILLISECONDS)
+    }
+
+    private fun row(root: View, label: String): View {
+        val title = descendants(root).filterIsInstance<TextView>().first { it.text.toString() == label }
+        return generateSequence<View>(title) { it.parent as? View }.first { it.isClickable }
+    }
+
+    private fun snapshot(root: View, name: String) {
+        val path = System.getProperty("podcast.test.snapshots") ?: return
+        val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        try {
+            root.draw(Canvas(image))
+            File(path, name).outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally {
+            image.recycle()
+        }
+    }
+
     @Test fun playerAndDescriptionPreferEpisodeAndCacheItForOfflineReopen() {
         val hits = CopyOnWriteArrayList<String>()
         fixture(hits, png(128, 128, Color.RED))
@@ -101,11 +128,13 @@ class EpisodeArtworkUiTest {
         Robolectric.buildActivity(ArtworkActivity::class.java).setup().use { session ->
             val ui = session.get()
             await("Library not ready") { ui.ready }
-            assertTrue("Launch/restore must not fetch artwork", hits.isEmpty())
-            ui.fullPlayer()
             val root = ui.requireViewById<View>(android.R.id.content)
+            layout(root)
+            await("The visible subscription should show its artwork") { pixel(row(root, "Город в наушниках")) == Color.BLUE }
+            assertEquals(listOf(showArt), hits.toList())
+            ui.fullPlayer()
             await("Expanded player did not show episode art") { pixel(root) == Color.RED }
-            assertEquals(listOf(epArt), hits.toList())
+            assertEquals(listOf(showArt, epArt), hits.toList())
             val heading = descendants(root).filterIsInstance<TextView>()
                 .first { it.text.toString() == "Описание выпуска" }
             assertTrue(heading.performClick())
@@ -113,10 +142,10 @@ class EpisodeArtworkUiTest {
             val view = requireNotNull(dialog.window).decorView
             await("Real description dialog did not show the same episode art") { pixel(view) == Color.RED }
             assertTrue(descendants(view).filterIsInstance<TextView>().any { it.text.toString() == description })
-            assertEquals(listOf(epArt), hits.toList())
+            assertEquals(listOf(showArt, epArt), hits.toList())
             dialog.dismiss()
         }
-        assertEquals(1, File(app.cacheDir, "podcast-art-v1").listFiles().orEmpty().size)
+        assertEquals(2, File(app.cacheDir, "podcast-art-v1").listFiles().orEmpty().size)
         Robolectric.buildActivity(ArtworkActivity::class.java).setup().use { reopened ->
             val ui = reopened.get()
             await("Library not ready on reopening") { ui.ready }
@@ -125,7 +154,7 @@ class EpisodeArtworkUiTest {
             val root = ui.requireViewById<View>(android.R.id.content)
             await("Offline shelf did not read the saved thumbnail") { pixel(root) == Color.RED }
         }
-        assertEquals(listOf(epArt), hits.toList())
+        assertEquals(listOf(showArt, epArt), hits.toList())
     }
 
     @Test fun invalidEpisodeImageFallsBackToShowWithoutRefetchOnDescription() {
@@ -135,10 +164,12 @@ class EpisodeArtworkUiTest {
         Robolectric.buildActivity(ArtworkActivity::class.java).setup().use { session ->
             val ui = session.get()
             await("Library not ready") { ui.ready }
-            ui.fullPlayer()
             val root = ui.requireViewById<View>(android.R.id.content)
-            await("Expanded player did not fall back to the show cover") { pixel(root) == Color.BLUE }
-            assertEquals(listOf(epArt, showArt), hits.toList())
+            layout(root)
+            await("The visible subscription should cache the fallback") { pixel(row(root, "Город в наушниках")) == Color.BLUE }
+            ui.fullPlayer()
+            await("Expanded player did not attempt the preferred item") { hits.contains(epArt) && pixel(root) == Color.BLUE }
+            assertEquals(listOf(showArt, epArt), hits.toList())
             val snaps = System.getProperty("podcast.test.snapshots")
             if (snaps != null) {
                 val image = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
@@ -153,9 +184,82 @@ class EpisodeArtworkUiTest {
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             val view = requireNotNull(dialog.window).decorView
             await("Description did not share the fallback cover") { pixel(view) == Color.BLUE }
-            assertEquals(listOf(epArt, showArt), hits.toList())
+            assertEquals(listOf(showArt, epArt), hits.toList())
             dialog.dismiss()
         }
+    }
+
+    @Test fun visibleRowsUseSubscriptionAndEpisodeArtWithoutEagerOffscreenReads() {
+        val farArt = "https://images.example.org/late-row.png"
+        val series = "Синтетическая студия"
+        val first = "Выпуск со своей обложкой"
+        val fallback = "Выпуск с обложкой подкаста"
+        val far = "Выпуск в конце страницы"
+        val red = png(96, 96, Color.RED)
+        val blue = png(96, 96, Color.BLUE)
+        val green = png(96, 96, Color.GREEN)
+        val hits = CopyOnWriteArrayList<String>()
+        ArtworkActivity.fixture = Transport { url ->
+            val address = url.toString()
+            hits.add(address)
+            Samples.Connection(url, "").apply {
+                mime = "image/png"
+                response = when (address) {
+                    epArt -> red
+                    showArt -> blue
+                    farArt -> green
+                    else -> throw AssertionError("List artwork requested unapproved fixture data")
+                }
+            }
+        }
+        val items = (0 until 25).map { i ->
+            Podcast.Episode(Samples.FEED, series,
+                when (i) { 0 -> first; 1 -> fallback; 24 -> far; else -> "Тестовый выпуск " + i },
+                "https://audio.example.org/page-" + i + ".mp3", 110,
+                1_700_000_000_000L - i * 60_000L, "",
+                when (i) { 0 -> epArt; 24 -> farArt; else -> "" })
+        }
+        Library(app).use { it.save(Podcast(Samples.FEED, series, items, showArt), false) }
+        Robolectric.buildActivity(ArtworkActivity::class.java).setup().use { session ->
+            val ui = session.get()
+            await("Library not ready") { ui.ready }
+            val root = ui.requireViewById<View>(android.R.id.content)
+            layout(root)
+            await("Subscriptions did not resolve the actual cover") { pixel(row(root, series)) == Color.BLUE }
+            assertEquals(listOf(showArt), hits.toList())
+            snapshot(root, "10-subscriptions-real-artwork-synthetic.png")
+
+            val nav = descendants(root).first { it.contentDescription == "Лента" }
+            assertTrue(nav.performClick())
+            layout(root)
+            await("Timeline rows did not show the item and fallback art") {
+                pixel(row(root, first)) == Color.RED && pixel(row(root, fallback)) == Color.BLUE
+            }
+            assertNull(pixel(row(root, far)))
+            assertEquals(listOf(showArt, epArt), hits.toList())
+            snapshot(root, "11-timeline-row-artwork-synthetic.png")
+            val scroll = descendants(root).filterIsInstance<ScrollView>().first()
+            assertTrue(scroll.getChildAt(0).height > scroll.height * 2)
+            scroll.scrollTo(0, scroll.getChildAt(0).height - scroll.height)
+            await("An item did not load when it entered the viewport") { pixel(row(root, far)) == Color.GREEN }
+            assertNull("A view scrolled away should release its bitmap", pixel(row(root, first)))
+            assertEquals(listOf(showArt, epArt, farArt), hits.toList())
+
+            assertTrue(descendants(root).first { it.contentDescription == "Подписки" }.performClick())
+            layout(root)
+            assertTrue(row(root, series).performClick())
+            layout(root)
+            await("Podcast detail rows did not reuse real artwork") {
+                pixel(row(root, first)) == Color.RED && pixel(row(root, fallback)) == Color.BLUE
+            }
+            snapshot(root, "12-podcast-row-artwork-synthetic.png")
+            assertEquals(listOf(showArt, epArt, farArt), hits.toList())
+            assertFalsePlayback(ui)
+        }
+    }
+
+    private fun assertFalsePlayback(ui: MainActivity) {
+        assertTrue(!ui.player.playing && !ui.player.loading)
     }
 
     @Test fun decodeRejectsTruncatedAndOversizedImagesAndSubsamplesLargeCovers() {

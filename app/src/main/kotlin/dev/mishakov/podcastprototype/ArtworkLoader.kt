@@ -20,14 +20,49 @@ import java.util.concurrent.TimeUnit
 
 internal const val MAX_ARTWORK_BYTES = 4 * 1024 * 1024
 
+/** Visibility token only; workers never touch View geometry or keep a row alive. */
+internal class ArtworkPermit {
+    @Volatile var visible = false
+}
+
 /** Bounded, install-local thumbnails. The activity opts in only for artwork it displays. */
 internal class ArtworkLoader(context: Context, private val transport: Transport) {
     private data class Request(val sources: List<String>, val download: Boolean)
 
+    private class Target(view: Design.Artwork, val permit: ArtworkPermit?) {
+        val view = WeakReference(view)
+        fun active() = view.get() != null && permit?.visible != false
+    }
+
+    private class Pending {
+        private val targets = mutableListOf<Target>()
+        private var finished = false
+
+        /** null means the worker is already closing; a new one may replace it. */
+        @Synchronized fun add(target: Target): Boolean? {
+            if (finished) return null
+            targets.removeAll { !it.active() || it.view.get() === target.view.get() }
+            if (targets.size >= 16) return false
+            targets.add(target)
+            return true
+        }
+
+        @Synchronized fun active(): Boolean {
+            if (finished || !targets.any(Target::active)) {
+                finished = true
+                return false
+            }
+            return true
+        }
+
+        @Synchronized fun finish() { finished = true }
+        @Synchronized fun views() = targets.filter(Target::active).mapNotNull { it.view.get() }
+    }
+
     private val folder = File(context.cacheDir, "podcast-art-v1")
     private val main = Handler(Looper.getMainLooper())
     private val work = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(5))
-    private val reading = mutableMapOf<Request, MutableList<WeakReference<Design.Artwork>>>()
+    private val reading = mutableMapOf<Request, Pending>()
     private val failed = LruCache<String, Long>(80)
     private val memory = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, bitmap: Bitmap) = bitmap.allocationByteCount
@@ -35,27 +70,28 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
     @Volatile var visible = false
     @Volatile private var closed = false
 
-    // Main thread only. No job is created when a feed contains no valid artwork.
-    fun bind(view: Design.Artwork, episode: String, show: String, download: Boolean) {
-        if (closed) return
+    // Main thread only. False means the bounded queue is full; a visible row
+    // can retry, while its permit stops obsolete queued work during a scroll.
+    fun bind(view: Design.Artwork, episode: String, show: String, download: Boolean,
+             permit: ArtworkPermit? = null): Boolean {
+        if (closed) return true
         val sources = listOf(episode, show).map(Link::artworkOrEmpty).filter(String::isNotEmpty).distinct()
-        if (sources.isEmpty()) return
+        if (sources.isEmpty()) return true
         memory.get(sources[0])?.let {
             view.display(it)
-            return
+            return true
         }
         if (sources.size > 1) memory.get(sources[1])?.let(view::display)
         val request = Request(sources, download && visible)
-        val target = WeakReference(view)
-        reading[request]?.let { listeners ->
-            listeners.removeAll { it.get() == null }
-            if (listeners.size < 16) listeners.add(target)
-            return
-        }
-        reading[request] = mutableListOf(target)
+        val target = Target(view, permit)
+        reading[request]?.add(target)?.let { return it }
+        val pending = Pending()
+        pending.add(target)
+        reading[request] = pending
         try {
             work.execute {
                 try {
+                    if (closed || !pending.active()) return@execute
                     var known: Bitmap? = null
                     val stored = sources.indexOfFirst {
                         known = memory.get(it) ?: cached(it)
@@ -63,17 +99,22 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
                     }
                     // A cached show cover is useful immediately while attempting
                     // the preferred episode cover. A miss never hides the placeholder.
-                    known?.let { dispatch(request, it) }
-                    if (request.download && visible && !closed) {
+                    known?.let { dispatch(pending, it) }
+                    if (request.download && visible && !closed && pending.active()) {
                         val count = if (stored >= 0) stored else sources.size
-                        sources.take(count).firstNotNullOfOrNull { fetch(it) }?.let { dispatch(request, it) }
+                        sources.take(count).firstNotNullOfOrNull {
+                            if (pending.active()) fetch(it) else null
+                        }?.let { dispatch(pending, it) }
                     }
                 } finally {
-                    main.post { reading.remove(request) }
+                    pending.finish()
+                    main.post { if (reading[request] === pending) reading.remove(request) }
                 }
             }
+            return true
         } catch (_: RejectedExecutionException) {
             reading.remove(request)
+            return false
         }
     }
 
@@ -84,9 +125,9 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         work.shutdownNow()
     }
 
-    private fun dispatch(request: Request, bitmap: Bitmap) {
+    private fun dispatch(pending: Pending, bitmap: Bitmap) {
         main.post {
-            if (!closed) reading[request]?.forEach { it.get()?.display(bitmap) }
+            if (!closed) pending.views().forEach { it.display(bitmap) }
         }
     }
 

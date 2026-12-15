@@ -48,6 +48,14 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private val history = ArrayDeque<Pair<Int, Int>>()
     private lateinit var body: LinearLayout
     private var scroll: ScrollView? = null
+    private class RowCover(val view: Design.Artwork, val episode: String, val show: String, val download: Boolean) {
+        val permit = ArtworkPermit()
+        var bound = false
+    }
+    private val rowCovers = mutableListOf<RowCover>()
+    private var coverScan: Runnable? = null
+    private var coversForeground = false
+    private var coversReady = false
     private var panel: PlayerPanel? = null
     private var shownEpisode: Podcast.Episode? = null
     private data class Drag(val key: String)
@@ -92,7 +100,63 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
 
     fun refreshEpisodes() { show(scroll?.scrollY ?: 0) }
 
+    fun rowArtworkVisible(visible: Boolean) {
+        coversForeground = visible
+        if (visible) queueCovers()
+        else clearVisibleCovers()
+    }
+
+    private fun clearVisibleCovers() {
+        coverScan?.let { scroll?.removeCallbacks(it) }
+        coverScan = null
+        for (cover in rowCovers) {
+            cover.permit.visible = false
+            cover.bound = false
+            cover.view.display(null)
+        }
+    }
+
+    private fun queueCovers(delay: Long = 0) {
+        val viewport = scroll ?: return
+        if (!coversReady || !coversForeground || rowCovers.isEmpty()) return
+        if (delay > 0 && coverScan != null) return
+        coverScan?.let { viewport.removeCallbacks(it) }
+        val pass = Runnable {
+            if (scroll !== viewport) return@Runnable
+            coverScan = null
+            val area = Rect()
+            val visibleViewport = Rect()
+            val screenVisible = coversForeground && viewport.getGlobalVisibleRect(visibleViewport)
+            var retry = false
+            for (cover in rowCovers) {
+                val view = cover.view
+                val shown = screenVisible && view.isShown && view.getGlobalVisibleRect(area) &&
+                    area.intersect(visibleViewport) && area.height() >= maxOf(1, view.height / 3) && area.width() > 0
+                cover.permit.visible = shown
+                if (!shown) {
+                    cover.bound = false
+                    view.display(null)
+                } else if (!cover.bound) {
+                    cover.bound = app.bindRowArtwork(view, cover.episode, cover.show, cover.download, cover.permit)
+                    retry = retry || !cover.bound
+                }
+            }
+            if (retry) queueCovers(250)
+        }
+        coverScan = pass
+        if (delay == 0L) viewport.postOnAnimation(pass)
+        else viewport.postOnAnimationDelayed(pass, delay)
+    }
+
+    private fun rowCover(art: Design.Artwork, episode: String, show: String, download: Boolean): Design.Artwork {
+        if (episode.isNotEmpty() || show.isNotEmpty()) rowCovers.add(RowCover(art, episode, show, download))
+        return art
+    }
+
     fun show(y: Int) {
+        clearVisibleCovers()
+        rowCovers.clear()
+        coversReady = false
         shell.removeAllViews()
         buttons.clear()
         transfers.clear()
@@ -117,6 +181,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
         val target = d.add(shell, ScrollView(app), ALL, 0, 1f)
         scroll = target
+        target.setOnScrollChangeListener { _, _, _, _, _ -> if (scroll === target) queueCovers() }
+        target.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (scroll === target) queueCovers() }
         target.isVerticalScrollBarEnabled = false
         body = d.box(false)
         body.setPadding(d.dp(18), d.dp(8), d.dp(18), d.dp(20))
@@ -163,7 +229,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
         }
         bindPlayer(true)
-        if (y != 0) target.post { target.scrollTo(0, y) }
+        target.post {
+            if (scroll === target) {
+                if (y != 0) target.scrollTo(0, y)
+                coversReady = true
+                queueCovers()
+            }
+        }
     }
 
     private fun header(name: String, back: String? = null, show: Podcast? = null) {
@@ -275,7 +347,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val row = d.line(body, d.box(true))
         d.tap(row, d.card, 22, null) { app.details(show) }
         d.pad(row, 14, 14)
-        d.add(row, Design.Artwork(app, show.title, false), 64, 64)
+        d.add(row, rowCover(Design.Artwork(app, show.title, false), "", show.artwork, true), 64, 64)
         d.gap(row, 14)
         val names = d.add(row, d.box(false), 0, AUTO, 1f)
         d.line(names, d.title(show.title, 18, d.text, 2))
@@ -337,6 +409,12 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val row = d.line(body, d.box(true))
             d.tap(row, d.card, 19, null) { app.play(ep, downloaded) }
             row.setPadding(d.dp(15), d.dp(14), d.dp(11), d.dp(14))
+            val showArt = app.library.shows[ep.source]?.artwork.orEmpty()
+            val art = rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, !downloaded)
+            val compactArt = downloaded || app.resources.configuration.screenWidthDp < 360
+            val edge = if (compactArt) 36 else 42
+            d.add(row, art, edge, edge)
+            d.gap(row, if (compactArt) 8 else 10)
             val labels = d.add(row, d.box(false), 0, AUTO, 1f)
             if (showPodcast) {
                 d.line(labels, d.title(ep.show, 13, d.accent, 1))

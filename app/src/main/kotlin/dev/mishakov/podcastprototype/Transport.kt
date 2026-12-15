@@ -3,6 +3,7 @@ package dev.mishakov.podcastprototype
 
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -17,6 +18,7 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipException
 
 /** User-requested feed, audio and visible artwork reads. */
 class Transport(private val connector: Connector = Connector { openPublic(it) }) {
@@ -103,19 +105,19 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
             if (status != 200) throw response(status, false)
             if (conn.contentLengthLong > Rss.MAX_BYTES) throw Problem(Problem.LIMIT)
             if (conn.contentType?.startsWith("text/html", true) == true) throw Problem(Problem.FORMAT)
+            val check = { timeLeft(end) }
+            check()
             return conn.inputStream.use { raw ->
-                val decoded = if ("gzip".equals(conn.contentEncoding, true)) GZIPInputStream(raw) else raw
-                decoded.use { input ->
-                    val bytes = ByteArrayOutputStream()
-                    val buffer = ByteArray(16_384)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        timeLeft(end)
-                        if (n > Rss.MAX_BYTES - bytes.size()) throw Problem(Problem.LIMIT)
-                        bytes.write(buffer, 0, n)
+                try {
+                    when (conn.contentEncoding?.trim()?.lowercase(Locale.ROOT)) {
+                        "gzip" -> GZIPInputStream(RssInput(raw, check)).use { Rss.parse(source, it, check) }
+                        null, "", "identity" -> Rss.parse(source, raw, check)
+                        else -> throw Problem(Problem.XML)
                     }
-                    Rss.parse(source, bytes.toByteArray())
+                } catch (_: ZipException) {
+                    throw Problem(Problem.XML)
+                } catch (_: EOFException) {
+                    throw Problem(Problem.XML)
                 }
             }
         } finally {

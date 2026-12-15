@@ -281,7 +281,7 @@ class Design(private val context: Context) {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
-        internal fun display(bitmap: Bitmap) {
+        internal fun display(bitmap: Bitmap?) {
             if (thumbnail === bitmap) return
             thumbnail = bitmap
             invalidate()

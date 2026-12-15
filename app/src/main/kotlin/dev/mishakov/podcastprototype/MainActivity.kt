@@ -127,7 +127,7 @@ open class MainActivity : Activity(), Playback.Listener {
                 post {
                     ready = true
                     replaceLibrary(current)
-                    // Restore selection, never playback or a network request.
+                    // Restore selection without refreshing a feed or starting playback.
                     audio.restore(current)
                     screen.show(0)
                 }
@@ -145,6 +145,7 @@ open class MainActivity : Activity(), Playback.Listener {
         super.onStart()
         visible = true
         artwork.visible = true
+        screen.rowArtworkVisible(true)
         downloads.addListener(transferChanged)
         if (ready) {
             screen.bindDownload("", true)
@@ -155,6 +156,7 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStop() {
         visible = false
         artwork.visible = false
+        screen.rowArtworkVisible(false)
         downloads.removeListener(transferChanged)
         updateDialog?.close()
         super.onStop()
@@ -474,6 +476,10 @@ open class MainActivity : Activity(), Playback.Listener {
                 }
             }.show()
     }
+
+    internal fun bindRowArtwork(view: Design.Artwork, episode: String, show: String,
+                                download: Boolean, permit: ArtworkPermit): Boolean =
+        artwork.bind(view, episode, show, download = download && visible && !offlineShelf, permit = permit)
 
     internal fun showArtwork(show: Podcast): Design.Artwork =
         Design.Artwork(this, show.title, false).also {
