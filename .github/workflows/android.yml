@@ -105,8 +105,16 @@ jobs:
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
           grep -F "package: name='dev.mishakov.podcastprototype' versionCode='2' versionName='0.1.1-kotlin-test'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
-          grep -F "sdkVersion:'26'" "$RUNNER_TEMP/badging.txt"
-          grep -F "targetSdkVersion:'36'" "$RUNNER_TEMP/badging.txt"
+          # Read the two manifest integers by value. The human-readable
+          # badging format differs between Android build-tools versions.
+          sed -n '/[sS]dkVersion/p' "$RUNNER_TEMP/badging.txt"
+          analyzer="$(command -v apkanalyzer || echo "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer")"
+          test -x "$analyzer"
+          minimum="$("$analyzer" manifest min-sdk "$apk" | tail -n 1)"
+          target="$("$analyzer" manifest target-sdk "$apk" | tail -n 1)"
+          echo "Manifest: minSdk=$minimum targetSdk=$target"
+          test "$minimum" = 26
+          test "$target" = 36
           wc -c "$apk"
           sha256sum "$apk" | tee SHA256SUMS.txt
 
