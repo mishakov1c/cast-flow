@@ -1,0 +1,31 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace = "dev.mishakov.podcastprototype"
+    compileSdk = 37
+    buildToolsVersion = '36.0.0'
+    defaultConfig {
+        applicationId = "dev.mishakov.podcastprototype"
+        minSdk = 26
+        targetSdk = 36
+        versionCode = 1
+        versionName = '0.1.0-prototype'
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            maxHeapSize = "1400m"
+            if (System.getProperty("podcast.test.snapshots")) systemProperty "podcast.test.snapshots", System.getProperty("podcast.test.snapshots")
+            systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+}
