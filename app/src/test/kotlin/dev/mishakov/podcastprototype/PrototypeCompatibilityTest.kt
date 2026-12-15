@@ -173,7 +173,7 @@ class PrototypeCompatibilityTest {
     @Test fun importedEmptySubscriptionCanRefreshButCannotBeAddedTwice() {
         val show = Rss.parse(Samples.FEED, Samples.rss().toByteArray())
         Library(app).use { db ->
-            db.writableDatabase.execSQL("INSERT INTO podcasts VALUES(?,?)", arrayOf(show.source, "OPML"))
+            db.writableDatabase.execSQL("INSERT INTO podcasts(url,name) VALUES(?,?)", arrayOf(show.source, "OPML"))
             assertTrue(db.load().shows.getValue(show.source).episodes.isEmpty())
             assertEquals(Problem.DUPLICATE, assertThrows(Problem::class.java) { db.save(show, false) }.message)
             db.save(show, true)
