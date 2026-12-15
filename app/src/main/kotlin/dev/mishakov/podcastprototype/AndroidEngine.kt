@@ -77,6 +77,7 @@ class AndroidEngine @JvmOverloads constructor(
     private var desiredPlayback = false
     private var currentMs = 0
     private var chosenSpeed = 10
+    private var appliedSpeed = 10
     private var announcedPrepared = false
     private var decoderReady = false
     private var watchdog: Runnable? = null
@@ -146,6 +147,7 @@ class AndroidEngine @JvmOverloads constructor(
         try {
             val decoder = MediaPlayer()
             player = decoder
+            appliedSpeed = 10
             decoder.setAudioAttributes(speech())
             decoder.setOnPreparedListener { mp ->
                 if (generation != id || player !== mp) return@setOnPreparedListener
@@ -235,8 +237,12 @@ class AndroidEngine @JvmOverloads constructor(
     }
 
     private fun applySpeed(decoder: MediaPlayer) {
-        val params = decoder.playbackParams
-        decoder.playbackParams = params.setSpeed(chosenSpeed / 10f).setPitch(1f)
+        // A new decoder already starts at 1.0. Some implementations do not
+        // expose playback parameters until after the first real rate change.
+        if (chosenSpeed == appliedSpeed) return
+        decoder.playbackParams = android.media.PlaybackParams().allowDefaults()
+            .setSpeed(chosenSpeed / 10f).setPitch(1f)
+        appliedSpeed = chosenSpeed
     }
 
     private fun begin(decoder: MediaPlayer) {
