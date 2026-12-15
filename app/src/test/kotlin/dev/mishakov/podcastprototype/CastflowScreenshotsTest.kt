@@ -13,11 +13,16 @@ import android.widget.TextView
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -70,26 +75,113 @@ class CastflowScreenshotsTest {
     private fun label(root: View, text: String): TextView? = descendants(root).filterIsInstance<TextView>()
         .firstOrNull { it.text.toString() == text }
 
-    @Test fun userFacingNameAndBrowserUseThePrivateCastflowReleasePage() {
-        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+    class UpdateActivity : MainActivity() {
+        val checks = AtomicInteger()
+        @Volatile internal var response: (URL) -> ReleaseConnection = { error("Unexpected network request") }
+
+        internal override fun checkForUpdates(version: String): UpdateCheck.Result {
+            checks.incrementAndGet()
+            return UpdateCheck.check(version, response)
+        }
+    }
+
+    private fun aboutFromToolbar(app: MainActivity): AlertDialog {
+        val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+        assertTrue(descendants(root).first { it.contentDescription == "О приложении" }.performClick())
+        return requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+    }
+
+    private fun message(dialog: AlertDialog) =
+        dialog.findViewById<TextView>(android.R.id.message)?.text.toString()
+
+    private fun awaitStatus(test: () -> Boolean) {
+        repeat(500) {
+            shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+            if (test()) return
+            Thread.sleep(6)
+        }
+        fail("The expected About status did not appear")
+    }
+
+    @Test fun userFacingNameAndManualUpdateOnlyOpenTheApkAfterConfirmation() {
+        val version = "0.2.0-beta.10"
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.2.0-beta.2"), releaseJson(version))) }
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
-            app.about()
-            val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            assertNotNull(dialog)
-            assertTrue(descendants(dialog.window!!.decorView).filterIsInstance<TextView>()
-                .any { it.text.startsWith("Castflow 0.2.0-beta.2") })
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
-            // AlertController posts its button callback to a Handler. Drain
-            // the PAUSED test looper before observing the actual browser intent.
-            shadowOf(Looper.getMainLooper()).idle()
-            val opened = requireNotNull(shadowOf(app).nextStartedActivity) {
-                "The About button did not start the external browser"
-            }
+            val dialog = aboutFromToolbar(app)
+            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.2"))
+            val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            assertEquals("Проверить обновления", check.text.toString())
+            assertEquals(0, app.checks.get())
+            assertNull(shadowOf(app).nextStartedActivity)
+            assertTrue(check.performClick())
+            awaitStatus { check.text.toString() == "Скачать APK" }
+            assertTrue(message(dialog).contains("Доступно обновление $version"))
+            assertEquals(1, app.checks.get())
+            assertNull(shadowOf(app).nextStartedActivity)
+            assertTrue(check.performClick())
+            val opened = requireNotNull(shadowOf(app).nextStartedActivity)
             assertEquals(Intent.ACTION_VIEW, opened.action)
             assertTrue(opened.hasCategory(Intent.CATEGORY_BROWSABLE))
-            assertEquals("https://github.com/mishakov1c/cast-flow/releases", opened.dataString)
+            assertEquals("$CAST_TEST_RELEASES/download/v$version/Castflow-$version.apk", opened.dataString)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun quotaIsVisibleAndMissingApkOpensReleaseRatherThanSourceZip() {
+        val version = "0.3.0"
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+            val app = c.get()
+            app.response = { ReleaseConnection(it, "", 429) }
+            ready(app)
+            val dialog = aboutFromToolbar(app)
+            val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            assertTrue(button.performClick())
+            awaitStatus { message(dialog).contains("ограничил число запросов") }
+            assertEquals("Повторить", button.text.toString())
+            assertNull(shadowOf(app).nextStartedActivity)
+            app.response = { ReleaseConnection(it, releaseList(releaseJson(version, name = "source.zip"))) }
+            assertTrue(button.performClick())
+            awaitStatus { button.text.toString() == "Открыть релиз" }
+            assertTrue(message(dialog).contains("нет установочного APK"))
+            assertNull(shadowOf(app).nextStartedActivity)
+            assertTrue(button.performClick())
+            assertEquals("$CAST_TEST_RELEASES/tag/v$version", shadowOf(app).nextStartedActivity.dataString)
+        }
+    }
+
+    @Test fun closingAboutDropsAnInFlightResultAndDoesNotStartAnotherCheck() {
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+            val app = c.get()
+            app.response = {
+                entered.countDown()
+                try {
+                    CountDownLatch(1).await(7, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted.countDown()
+                }
+                ReleaseConnection(it, releaseList(releaseJson("0.3.0")))
+            }
+            ready(app)
+            val dialog = aboutFromToolbar(app)
+            val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            assertTrue(check.performClick())
+            assertTrue(entered.await(4, TimeUnit.SECONDS))
+            assertFalse(check.isEnabled)
+            assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(interrupted.await(4, TimeUnit.SECONDS))
+            awaitStatus { !dialog.isShowing }
+            val reopened = aboutFromToolbar(app)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("Проверить обновления", reopened.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+            assertEquals(1, app.checks.get())
+            assertNull(shadowOf(app).nextStartedActivity)
         }
     }
 

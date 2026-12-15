@@ -7,7 +7,6 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -28,10 +27,6 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Network work starts only in response to explicit user actions. */
 open class MainActivity : Activity(), Playback.Listener {
-    private companion object {
-        const val RELEASES = "https://github.com/mishakov1c/cast-flow/releases"
-    }
-
     private val requests = Executors.newFixedThreadPool(2)
     private val ui = Handler(Looper.getMainLooper())
     private val operation = AtomicInteger()
@@ -157,6 +152,7 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStop() {
         visible = false
         downloads.removeListener(transferChanged)
+        updateDialog?.close()
         super.onStop()
     }
 
@@ -491,23 +487,20 @@ open class MainActivity : Activity(), Playback.Listener {
             .setPositiveButton("Закрыть", null).show()
     }
 
+    private var updateDialog: UpdateDialog? = null
+
+    internal open fun checkForUpdates(version: String) = UpdateCheck.check(version)
+
     internal fun about() {
-        if (!visible || fetching || saving) return
+        if (!visible || fetching || saving || updateDialog != null) return
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        AlertDialog.Builder(this).setTitle("О приложении")
-            .setMessage(getString(R.string.app_name) + " " + version + "\n\n" +
-                "Релизы в приватном репозитории. Браузер откроет список версий; " +
-                "может понадобиться вход в GitHub. Сравните версию здесь с последней на странице.")
-            .setPositiveButton("Проверить в GitHub") { _, _ ->
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)).addCategory(Intent.CATEGORY_BROWSABLE))
-                } catch (_: RuntimeException) {
-                    toast("Не удалось открыть GitHub в браузере.")
-                }
-            }
-            .setNeutralButton("Лицензии") { _, _ -> showLicenses() }
-            .setNegativeButton("Закрыть", null).show()
+        UpdateDialog(this, version, requests, ::checkForUpdates, ::showLicenses) { closed ->
+            if (updateDialog === closed) updateDialog = null
+        }.also {
+            updateDialog = it
+            it.show()
+        }
     }
 
     private fun showLicenses() {
