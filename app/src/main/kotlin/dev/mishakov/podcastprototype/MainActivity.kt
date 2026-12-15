@@ -4,10 +4,7 @@ package dev.mishakov.podcastprototype
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.graphics.Color
 import android.media.AudioManager
 import android.net.Uri
@@ -32,8 +29,6 @@ import java.util.concurrent.atomic.AtomicInteger
 /** Network work starts only in response to explicit user actions. */
 open class MainActivity : Activity(), Playback.Listener {
     private companion object {
-        // Serialize position writes, close and reopen across Activity recreation.
-        val disk = Executors.newSingleThreadExecutor()
         const val RELEASES = "https://github.com/mishakov1c/awesome-cast/releases"
     }
 
@@ -41,9 +36,11 @@ open class MainActivity : Activity(), Playback.Listener {
     private val ui = Handler(Looper.getMainLooper())
     private val operation = AtomicInteger()
     private var feedRequest: Future<*>? = null
-    private lateinit var store: Library
+    private val store get() = audio.store
+    private val disk get() = audio.disk
     private lateinit var transport: Transport
-    private lateinit var engine: AndroidEngine
+    internal lateinit var audio: PlaybackRuntime
+        private set
     private lateinit var screen: Screen
     internal lateinit var downloads: EpisodeDownloads
         private set
@@ -54,14 +51,9 @@ open class MainActivity : Activity(), Playback.Listener {
     private var visible = false
     private var saving = false
     private var progressWarning = false
-    private val unplugged = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) player.pause()
-        }
-    }
-
     @JvmField var library = Library.State()
-    lateinit var player: Playback
+    val player: Playback get() = audio.player
+    internal val playbackPending: Boolean get() = audio.pending
     @JvmField var channel: String? = null
     @JvmField var ready = false
     var timeline = false
@@ -76,6 +68,9 @@ open class MainActivity : Activity(), Playback.Listener {
         private set
 
     protected open fun createTransport() = Transport()
+
+    /** Injectable only by local tests; regular UI always requests Android's actual service. */
+    protected open fun requestPlaybackService(intent: Intent): Boolean = startForegroundService(intent) != null
 
     @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
@@ -114,20 +109,12 @@ open class MainActivity : Activity(), Playback.Listener {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::goBack)
         }
 
-        store = Library(this)
+        audio = PlaybackRuntime.get(this)
         transport = createTransport()
-        val playerSettings = getSharedPreferences("playback", MODE_PRIVATE)
         downloads = EpisodeDownloads.get(this)
-        engine = AndroidEngine(transport, localCopy = { address ->
-            player.episode?.takeIf { it.audio == address }?.let(downloads::offline)
-        }, localUnavailable = { address ->
-            player.episode?.takeIf { it.audio == address }?.let(downloads::unusable)
-        })
-        player = Playback(engine, AndroidEngine.focus(this) { player.pause() }, this,
-            initialSpeed = playerSettings.getInt("speed10", 10),
-            saveSpeed = { playerSettings.edit().putInt("speed10", it).apply() })
         screen = Screen(this, shell, design)
         screen.loading()
+        audio.watch(this, ::positionWriteFailed)
         disk.execute {
             try {
                 val current = store.load()
@@ -136,7 +123,7 @@ open class MainActivity : Activity(), Playback.Listener {
                     ready = true
                     library = current
                     // Restore selection, never playback or a network request.
-                    current.last?.let { player.select(it, current.position(it)) }
+                    audio.restore(current)
                     screen.show(0)
                 }
             } catch (_: RuntimeException) {
@@ -153,27 +140,23 @@ open class MainActivity : Activity(), Playback.Listener {
         super.onStart()
         visible = true
         downloads.addListener(transferChanged)
-        if (ready) screen.bindDownload("", true)
-        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(unplugged, filter, Context.RECEIVER_NOT_EXPORTED)
-        else registerReceiver(unplugged, filter)
+        if (ready) {
+            screen.bindDownload("", true)
+            screen.bindPlayer(true)
+        }
     }
 
     override fun onStop() {
         visible = false
         downloads.removeListener(transferChanged)
-        unregisterReceiver(unplugged)
-        player.stop()
-        changed(true)
         super.onStop()
     }
 
     override fun onDestroy() {
         disposed = true
         cancel()
-        engine.shutdown()
+        audio.unwatch(this)
         requests.shutdownNow()
-        disk.execute { store.close() }
         super.onDestroy()
     }
 
@@ -284,9 +267,10 @@ open class MainActivity : Activity(), Playback.Listener {
 
     private fun commitFeed(id: Int, next: Podcast, refresh: Boolean) {
         saving = true
+        val playingEpisode = player.episode
         disk.execute {
             try {
-                store.save(next, refresh, downloads::retain)
+                store.save(next, refresh) { downloads.retain(it) || it.same(playingEpisode) }
                 val updated = store.load()
                 post {
                     saving = false
@@ -325,7 +309,7 @@ open class MainActivity : Activity(), Playback.Listener {
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить") { _, _ ->
                 saving = true
-                if (player.episode?.source == show.source) player.select(null, 0)
+                if (player.episode?.source == show.source) audio.select(null, 0)
                 disk.execute {
                     try {
                         store.remove(show.source)
@@ -348,9 +332,15 @@ open class MainActivity : Activity(), Playback.Listener {
 
     fun play(episode: Podcast.Episode) {
         if (!visible || saving) return
-        if (!episode.same(player.episode)) player.select(episode, library.position(episode))
-        player.toggle()
+        if (!episode.same(player.episode)) audio.select(episode, library.position(episode))
+        togglePlayback()
     }
+
+    internal fun togglePlayback() {
+        if (visible && ready && !saving) audio.toggle(transport, ::requestPlaybackService)
+    }
+
+    internal fun seekPlayback(positionMs: Long) { audio.seek(positionMs) }
 
     internal fun episodeActions(episode: Podcast.Episode) {
         if (!visible || saving) return
@@ -436,22 +426,17 @@ open class MainActivity : Activity(), Playback.Listener {
     }
 
     override fun changed(structural: Boolean) {
-        if (!disposed) screen.bindPlayer(structural)
+        if (!disposed && visible && ready) screen.bindPlayer(structural)
     }
 
     override fun save(episode: Podcast.Episode, positionMs: Int) {
         library.positions.entries.removeIf { it.key.same(episode) }
         if (positionMs > 0) library.positions[episode] = positionMs
-        disk.execute {
-            try {
-                store.position(episode, positionMs)
-            } catch (_: RuntimeException) {
-                post {
-                    if (!progressWarning) toast("Не удалось сохранить позицию.")
-                    progressWarning = true
-                }
-            }
-        }
+    }
+
+    private fun positionWriteFailed() {
+        if (!progressWarning) toast("Не удалось сохранить позицию.")
+        progressWarning = true
     }
 
     private fun toast(message: String) {

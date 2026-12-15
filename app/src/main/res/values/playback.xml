@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="playback_channel">Воспроизведение подкастов</string>
+    <string name="playback_back15">Назад на 15 секунд</string>
+    <string name="playback_ahead30">Вперёд на 30 секунд</string>
+    <string name="playback_play">Воспроизвести</string>
+    <string name="playback_pause">Пауза</string>
+    <string name="playback_close">Закрыть плеер</string>
+</resources>

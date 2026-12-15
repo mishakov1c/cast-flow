@@ -86,7 +86,7 @@ adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/seeded.d
 cmp "$proof/fixture.db" "$proof/seeded.db"
 verify_fixture_activity
 adb install --no-incremental -r "$proof/current-fixture.apk"
-adb shell dumpsys package "$package" | grep -F 'versionName=0.2.0-beta.1'
+adb shell dumpsys package "$package" | grep -F 'versionName=0.2.0-dev.2'
 verify_fixture_activity
 adb shell am force-stop "$package"
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/after.db"

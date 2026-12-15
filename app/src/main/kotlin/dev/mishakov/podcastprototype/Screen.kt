@@ -24,7 +24,7 @@ import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
 import java.util.Locale
 
-/** Subscriptions, per-show episodes, combined timeline and foreground player. */
+/** Subscriptions, per-show episodes, combined timeline and shared player. */
 class Screen(private val app: MainActivity, private val shell: LinearLayout, private val d: Design) {
     private companion object {
         const val PAGE = 25
@@ -381,8 +381,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         if (!structural) return
         for ((episode, button) in buttons) {
             val selected = episode.same(app.player.episode)
-            val name = if (selected) PlayerPanel.action(app.player) else "Воспроизвести"
-            button.set(if (selected) PlayerPanel.glyph(app.player) else "play", name + ": " + episode.title)
+            val name = if (selected) PlayerPanel.action(app.player, app.playbackPending) else "Воспроизвести"
+            button.set(if (selected) PlayerPanel.glyph(app.player, app.playbackPending) else "play", name + ": " + episode.title)
         }
     }
 }

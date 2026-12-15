@@ -17,14 +17,14 @@ import kotlin.math.roundToInt
 
 class PlayerPanel(private val app: MainActivity, private val d: Design) {
     companion object {
-        fun glyph(p: Playback): String = when {
-            p.loading -> "stop"
+        fun glyph(p: Playback, pending: Boolean = false): String = when {
+            p.loading || pending -> "stop"
             p.playing -> "pause"
             else -> "play"
         }
 
-        fun action(p: Playback): String = when {
-            p.loading -> "Отменить загрузку"
+        fun action(p: Playback, pending: Boolean = false): String = when {
+            p.loading || pending -> "Отменить загрузку"
             p.playing -> "Пауза"
             else -> "Воспроизвести"
         }
@@ -85,7 +85,7 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         d.gap(info, 3)
         caption = d.line(info, d.title("", 13, d.muted, 1))
         d.gap(row, 10)
-        primary = d.add(row, d.action("play", "Воспроизвести", d.buttonText, d.accent, player::toggle), 48, 48)
+        primary = d.add(row, d.action("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), 48, 48)
         status = d.line(bar, d.label("", 14, d.error))
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         status.setPadding(d.dp(18), 0, d.dp(18), d.dp(10))
@@ -119,13 +119,13 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
             override fun onProgressChanged(bar: SeekBar, ms: Int, user: Boolean) {
                 if (user) {
                     elapsed.text = clock(ms)
-                    if (!dragging) player.seek(ms.toLong()) // Keyboard or accessibility action.
+                    if (!dragging) app.seekPlayback(ms.toLong()) // Keyboard or accessibility action.
                 }
             }
 
             override fun onStopTrackingTouch(bar: SeekBar) {
                 dragging = false
-                player.seek(bar.progress.toLong())
+                app.seekPlayback(bar.progress.toLong())
             }
         })
         val time = d.line(body, d.box(true))
@@ -136,13 +136,13 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         val controls = d.line(body, d.box(true))
         controls.gravity = Gravity.CENTER
         back = d.add(controls, d.action("back15", "Назад на 15 секунд", d.text, Color.TRANSPARENT) {
-            player.seek(player.position - 15_000L)
+            app.seekPlayback(player.position - 15_000L)
         }, 60, 60)
         d.gap(controls, 18)
-        primary = d.add(controls, d.action("play", "Воспроизвести", d.buttonText, d.accent, player::toggle), 76, 76)
+        primary = d.add(controls, d.action("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), 76, 76)
         d.gap(controls, 18)
         ahead = d.add(controls, d.action("ahead30", "Вперёд на 30 секунд", d.text, Color.TRANSPARENT) {
-            player.seek(player.position + 30_000L)
+            app.seekPlayback(player.position + 30_000L)
         }, 60, 60)
         d.gap(body, 20)
         speed = d.add(body, d.label(speedText(player.speedTenths), 16, d.accent), 100, 48).apply {
@@ -167,27 +167,28 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         }
         bound = ep
         if (structural) {
-            button.set(glyph(player), action(player))
+            button.set(glyph(player, app.playbackPending), action(player, app.playbackPending))
             speed?.apply {
                 text = speedText(player.speedTenths)
                 contentDescription = "Скорость воспроизведения: " + text
             }
-            val note = player.error ?: if (player.loading) "Загрузка аудио…" else ""
+            val note = player.error ?: if (player.loading || app.playbackPending) "Загрузка аудио…" else ""
             status.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
             status.setTextColor(if (player.error == null) d.muted else d.error)
             status.text = note
         }
         progress?.let { bar ->
-            bar.isIndeterminate = player.loading
+            bar.isIndeterminate = player.loading || app.playbackPending
             bar.max = maxOf(1, player.duration)
             bar.progress = if (player.duration > 0) player.position else 0
             caption.text = app.getString(R.string.progress_line, clock(player.position), ep.show)
         }
         seek?.let { slider ->
-            slider.isEnabled = player.duration > 0 && !player.loading
-            back.isEnabled = !player.loading
-            ahead.isEnabled = !player.loading
-            back.alpha = if (player.loading) 0.45f else 1f
+            val waiting = player.loading || app.playbackPending
+            slider.isEnabled = player.duration > 0 && !waiting
+            back.isEnabled = !waiting
+            ahead.isEnabled = !waiting
+            back.alpha = if (waiting) 0.45f else 1f
             ahead.alpha = back.alpha
             if (!dragging) {
                 slider.max = maxOf(1, player.duration)

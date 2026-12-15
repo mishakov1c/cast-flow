@@ -236,7 +236,7 @@ class DevicePlaybackTest {
                     app.ready && episode.same(app.player.episode) && app.player.speedTenths == 25 &&
                         app.player.position == 1700 && !app.player.playing
                 }
-                scenario.onActivity { it.player.toggle() }
+                scenario.onActivity { it.togglePlayback() }
                 await("The resumed local MediaPlayer could not play at the stored 2.5× speed") {
                     it.player.error == null && it.player.playing && it.player.position > 2000
                 }
@@ -251,6 +251,13 @@ class DevicePlaybackTest {
                 }
             }
         } finally {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.runOnMainSync {
+                PlaybackRuntime.get(context).apply {
+                    select(null, 0)
+                    player.setSpeed(if (previousSpeed < 0) 10 else previousSpeed)
+                }
+            }
             downloads.delete(episode)
             Library(context).use { it.remove(feed) }
             val reset = preferences.edit()

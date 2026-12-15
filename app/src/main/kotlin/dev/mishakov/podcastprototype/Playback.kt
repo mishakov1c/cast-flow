@@ -112,10 +112,7 @@ class Playback @JvmOverloads constructor(
             }
 
             override fun failed(reason: String) {
-                if (request != generation) return
-                stop()
-                error = reason
-                listener.changed(true)
+                if (request == generation) this@Playback.failed(reason)
             }
         })
     }
@@ -130,6 +127,12 @@ class Playback @JvmOverloads constructor(
             output.start()
             persist()
         }
+        listener.changed(true)
+    }
+
+    internal fun failed(reason: String) {
+        stop()
+        error = reason
         listener.changed(true)
     }
 

@@ -10,6 +10,7 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.PowerManager
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
@@ -20,7 +21,8 @@ import java.util.concurrent.Future
 class AndroidEngine @JvmOverloads constructor(
     private val network: Transport,
     private val localCopy: (String) -> File? = { null },
-    private val localUnavailable: (String) -> Unit = {}
+    private val localUnavailable: (String) -> Unit = {},
+    private val wakeContext: Context? = null
 ) : Playback.Output, Playback.VariableSpeed {
     companion object {
         private fun speech() = AudioAttributes.Builder()
@@ -40,8 +42,11 @@ class AndroidEngine @JvmOverloads constructor(
                     }
                 }, Handler(Looper.getMainLooper())).build()
             return object : Playback.Focus {
-                override fun take(): Boolean =
+                override fun take(): Boolean = try {
                     audio?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                } catch (_: RuntimeException) {
+                    false
+                }
 
                 override fun drop() {
                     audio?.abandonAudioFocusRequest(request)
@@ -76,6 +81,10 @@ class AndroidEngine @JvmOverloads constructor(
     private var active = false
     private var desiredPlayback = false
     private var currentMs = 0
+    @Volatile private var seekVersion = 0L
+    private var requestedSeek = 0L
+    private var completedSeek = 0L
+    private var issuedSeek: Long? = null
     private var chosenSpeed = 10
     private var appliedSpeed = 10
     private var announcedPrepared = false
@@ -84,11 +93,15 @@ class AndroidEngine @JvmOverloads constructor(
 
     override fun prepare(address: String, events: Playback.Events) {
         val id = ++generation
+        val initialSeek = seekVersion
         val local = try { localCopy(address) } catch (_: Exception) { null }
         codecs.post {
             if (generation != id) return@post
             desiredPlayback = false
             currentMs = 0
+            requestedSeek = initialSeek
+            completedSeek = initialSeek
+            issuedSeek = null
             announcedPrepared = false
             if (local != null) {
                 open(id, address, local, null, events)
@@ -149,13 +162,23 @@ class AndroidEngine @JvmOverloads constructor(
             player = decoder
             appliedSpeed = 10
             decoder.setAudioAttributes(speech())
+            // MediaPlayer owns this partial wakelock only while actually playing.
+            wakeContext?.let { decoder.setWakeMode(it, PowerManager.PARTIAL_WAKE_LOCK) }
+            decoder.setOnSeekCompleteListener { mp ->
+                if (generation != id || player !== mp) return@setOnSeekCompleteListener
+                completedSeek = issuedSeek ?: return@setOnSeekCompleteListener
+                issuedSeek = null
+                if (requestedSeek != completedSeek) {
+                    try { seekDecoder(mp) } catch (_: RuntimeException) { rejected() }
+                }
+            }
             decoder.setOnPreparedListener { mp ->
                 if (generation != id || player !== mp) return@setOnPreparedListener
                 try {
                     val length = mp.duration
                     decoderReady = true
                     if (announcedPrepared) {
-                        if (currentMs > 0) mp.seekTo((if (length > 0) currentMs.coerceAtMost(length) else currentMs).toLong(), MediaPlayer.SEEK_CLOSEST)
+                        if (currentMs > 0 || requestedSeek != completedSeek) seekDecoder(mp)
                         if (desiredPlayback) begin(mp)
                         ui.post { if (generation == id) watchdog?.let { ui.removeCallbacks(it) } }
                     } else {
@@ -197,6 +220,7 @@ class AndroidEngine @JvmOverloads constructor(
     private fun clearDecoder() {
         active = false
         decoderReady = false
+        issuedSeek = null
         codecs.removeCallbacks(progress)
         val oldPlayer = player
         val oldInput = input
@@ -212,11 +236,14 @@ class AndroidEngine @JvmOverloads constructor(
             val target = events ?: return
             if (!active) return
             try {
-                val position = decoder.currentPosition
-                val duration = decoder.duration
-                val id = generation
-                currentMs = position
-                ui.post { if (generation == id) target.tick(position, duration) }
+                if (issuedSeek == null && completedSeek == requestedSeek) {
+                    val position = decoder.currentPosition
+                    val duration = decoder.duration
+                    val id = generation
+                    val seek = completedSeek
+                    currentMs = position
+                    ui.post { if (generation == id && seekVersion == seek) target.tick(position, duration) }
+                }
                 codecs.postDelayed(this, 500)
             } catch (_: RuntimeException) {
                 fail(target)
@@ -276,9 +303,22 @@ class AndroidEngine @JvmOverloads constructor(
         }
     }
 
-    override fun seek(positionMs: Int) = command {
-        currentMs = positionMs
-        if (decoderReady) player?.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+    private fun seekDecoder(decoder: MediaPlayer) {
+        val length = decoder.duration
+        val target = if (length > 0) currentMs.coerceAtMost(length) else currentMs
+        issuedSeek = requestedSeek
+        decoder.seekTo(target.toLong(), MediaPlayer.SEEK_CLOSEST)
+    }
+
+    override fun seek(positionMs: Int) {
+        val revision = ++seekVersion
+        command {
+            currentMs = positionMs
+            requestedSeek = revision
+            // MediaPlayer itself serialises seeks. Suppress old progress on
+            // both loopers until the most recent position has landed.
+            if (decoderReady && issuedSeek == null) player?.let(::seekDecoder)
+        }
     }
 
     override fun release() {
