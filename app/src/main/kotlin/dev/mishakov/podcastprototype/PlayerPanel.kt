@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.mishakov.podcastprototype
 
+import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.view.Gravity
@@ -51,6 +52,19 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
     private lateinit var ahead: Design.Symbol
     private var bound: Podcast.Episode? = null
     private var dragging = false
+    private var speed: TextView? = null
+
+    private fun speedText(value: Int) = (value / 10).toString() + "," + (value % 10) + "×"
+
+    private fun selectSpeed() {
+        val options = (10..25).map(::speedText).toTypedArray()
+        AlertDialog.Builder(app).setTitle("Скорость воспроизведения")
+            .setSingleChoiceItems(options, player.speedTenths - 10) { dialog, index ->
+                player.setSpeed(index + 10)
+                dialog.dismiss()
+            }
+            .setNegativeButton("Отмена", null).show()
+    }
 
     fun small(shell: LinearLayout) {
         val bar = d.line(shell, d.box(false))
@@ -131,6 +145,10 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
             player.seek(player.position + 30_000L)
         }, 60, 60)
         d.gap(body, 20)
+        speed = d.add(body, d.label(speedText(player.speedTenths), 16, d.accent), 100, 48).apply {
+            gravity = Gravity.CENTER
+            d.tap(this, Color.TRANSPARENT, 12, "Скорость воспроизведения", ::selectSpeed)
+        }
         status = d.line(body, d.label("", 15, d.muted))
         status.gravity = Gravity.CENTER
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
@@ -150,6 +168,10 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         bound = ep
         if (structural) {
             button.set(glyph(player), action(player))
+            speed?.apply {
+                text = speedText(player.speedTenths)
+                contentDescription = "Скорость воспроизведения: " + text
+            }
             val note = player.error ?: if (player.loading) "Загрузка аудио…" else ""
             status.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
             status.setTextColor(if (player.error == null) d.muted else d.error)

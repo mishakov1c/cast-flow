@@ -4,7 +4,28 @@ package dev.mishakov.podcastprototype
 import kotlin.math.abs
 
 /** Main-thread controls. A callback from an earlier request must not modify its replacement. */
-class Playback(private val output: Output, private val focus: Focus, private val listener: Listener) {
+class Playback @JvmOverloads constructor(
+    private val output: Output,
+    private val focus: Focus,
+    private val listener: Listener,
+    initialSpeed: Int = 10,
+    private val saveSpeed: (Int) -> Unit = {}
+) {
+    interface VariableSpeed {
+        fun speed(tenths: Int)
+    }
+
+    var speedTenths: Int = initialSpeed.takeIf { it in 10..25 } ?: 10
+        private set
+
+    fun setSpeed(tenths: Int) {
+        if (tenths !in 10..25 || tenths == speedTenths) return
+        speedTenths = tenths
+        saveSpeed(tenths)
+        if (playing) (output as? VariableSpeed)?.speed(tenths)
+        listener.changed(true)
+    }
+
     interface Events {
         fun prepared(durationMs: Int)
         fun tick(positionMs: Int, durationMs: Int)
@@ -105,6 +126,7 @@ class Playback(private val output: Output, private val focus: Focus, private val
             stop()
         } else {
             playing = true
+            (output as? VariableSpeed)?.speed(speedTenths)
             output.start()
             persist()
         }

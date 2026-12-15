@@ -186,6 +186,22 @@ class Design(private val context: Context) {
                     canvas.drawLine(4f, y, 5f, y, pen)
                     canvas.drawLine(10f, y, if (i == 2) 16f else 21f, y, pen)
                 }
+                "download" -> {
+                    path.moveTo(12f, 3f)
+                    path.lineTo(12f, 15f)
+                    path.moveTo(7f, 10f)
+                    path.lineTo(12f, 15f)
+                    path.lineTo(17f, 10f)
+                    path.moveTo(4f, 17f)
+                    path.lineTo(4f, 21f)
+                    path.lineTo(20f, 21f)
+                    path.lineTo(20f, 17f)
+                }
+                "info" -> {
+                    canvas.drawCircle(12f, 12f, 9f, pen)
+                    canvas.drawLine(12f, 11f, 12f, 17f, pen)
+                    canvas.drawPoint(12f, 7.5f, pen)
+                }
                 "pause" -> {
                     pen.style = Paint.Style.FILL
                     canvas.drawRoundRect(5f, 4f, 10f, 20f, 1.5f, 1.5f, pen)

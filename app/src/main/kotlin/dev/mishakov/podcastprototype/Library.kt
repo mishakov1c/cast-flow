@@ -7,9 +7,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
-/** Version 1 and the no-backup path intentionally match the Java prototype. */
+/** The no-backup path and existing rows match the Java prototype. */
 class Library(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, File(context.noBackupFilesDir, "subscriptions.db").absolutePath, null, 1
+    context.applicationContext, File(context.noBackupFilesDir, "subscriptions.db").absolutePath, null, 2
 ) {
     class State {
         @JvmField val shows = linkedMapOf<String, Podcast>()
@@ -29,11 +29,12 @@ class Library(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE TABLE podcasts(url TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)")
         db.execSQL("CREATE TABLE episodes(channel TEXT NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE," +
             " audio TEXT NOT NULL, name TEXT NOT NULL, seconds INTEGER NOT NULL, published INTEGER NOT NULL," +
-            " lastMs INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(channel, audio))")
+            " lastMs INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT '', PRIMARY KEY(channel, audio))")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Unsupported library version")
+        check(oldVersion == 1 && newVersion == 2) { "Unsupported library version" }
+        db.execSQL("ALTER TABLE episodes ADD COLUMN description TEXT NOT NULL DEFAULT ''")
     }
 
     fun load(): State {
@@ -45,11 +46,11 @@ class Library(context: Context) : SQLiteOpenHelper(
                 val url = channels.getString(0)
                 val title = channels.getString(1)
                 val entries = mutableListOf<Podcast.Episode>()
-                db.rawQuery("SELECT name,audio,seconds,published,lastMs,touched FROM episodes " +
+                db.rawQuery("SELECT name,audio,seconds,published,lastMs,touched,description FROM episodes " +
                     "WHERE channel=? ORDER BY rowid", arrayOf(url)).use { rows ->
                     while (rows.moveToNext()) {
                         val ep = Podcast.Episode(url, title, rows.getString(0), rows.getString(1),
-                            rows.getInt(2), rows.getLong(3))
+                            rows.getInt(2), rows.getLong(3), rows.getString(6))
                         entries.add(ep)
                         val offset = rows.getInt(4)
                         if (offset > 0) state.positions[ep] = offset
@@ -68,15 +69,22 @@ class Library(context: Context) : SQLiteOpenHelper(
         return state
     }
 
+    private data class Previous(val position: Long, val touched: Long, val episode: Podcast.Episode)
+
     @Throws(Problem::class)
-    fun save(show: Podcast, refresh: Boolean) {
+    @JvmOverloads
+    fun save(show: Podcast, refresh: Boolean, keepOffline: (Podcast.Episode) -> Boolean = { false }) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val previous = mutableMapOf<String, Pair<Long, Long>>()
+            val previous = mutableMapOf<String, Previous>()
             val where = arrayOf(show.source)
-            db.rawQuery("SELECT audio,lastMs,touched FROM episodes WHERE channel=?", where).use { c ->
-                while (c.moveToNext()) previous[c.getString(0)] = c.getLong(1) to c.getLong(2)
+            db.rawQuery("SELECT audio,lastMs,touched,description,name,seconds,published FROM episodes WHERE channel=? ORDER BY rowid", where).use { c ->
+                while (c.moveToNext()) {
+                    val episode = Podcast.Episode(show.source, show.title, c.getString(4), c.getString(0),
+                        c.getInt(5), c.getLong(6), c.getString(3))
+                    previous[episode.audio] = Previous(c.getLong(1), c.getLong(2), episode)
+                }
             }
             if (previous.isNotEmpty() && !refresh) throw Problem(Problem.DUPLICATE)
             if (previous.isEmpty() && refresh) throw Problem("Подписка больше не доступна.")
@@ -89,17 +97,24 @@ class Library(context: Context) : SQLiteOpenHelper(
                 row.put("url", show.source)
                 db.insertOrThrow("podcasts", null, row)
             }
-            for (episode in show.episodes) {
+            val newAudio = show.episodes.mapTo(hashSetOf()) { it.audio }
+            val retained = if (refresh) previous.values.map { it.episode }.filter {
+                it.audio !in newAudio && keepOffline(it)
+            } else emptyList()
+            for (episode in show.episodes + retained) {
                 row.clear()
                 row.put("channel", show.source)
                 row.put("name", episode.title)
                 row.put("published", episode.published)
                 row.put("seconds", episode.seconds)
                 row.put("audio", episode.audio)
-                previous[episode.audio]?.let { (position, touched) ->
-                    row.put("lastMs", position)
-                    row.put("touched", touched)
+                val old = previous[episode.audio]
+                if (old != null) {
+                    row.put("lastMs", old.position)
+                    row.put("touched", old.touched)
                 }
+                val description = episode.description.ifEmpty { old?.episode?.description.orEmpty() }
+                row.put("description", description)
                 db.insertOrThrow("episodes", null, row)
             }
             db.setTransactionSuccessful()

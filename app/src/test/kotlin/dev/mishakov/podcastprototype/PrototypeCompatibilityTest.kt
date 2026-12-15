@@ -37,14 +37,50 @@ class PrototypeCompatibilityTest {
             val before = db.load()
             assertEquals("Previous name", before.shows.getValue(Samples.FEED).title)
             assertEquals(45_000, before.position(checkNotNull(before.last)))
+            assertEquals("", before.last?.description)
             db.save(Rss.parse(Samples.FEED, Samples.rss().toByteArray()), true)
         }
         Library(app).use { db ->
             val after = db.load()
-            assertEquals(1, db.readableDatabase.version)
+            assertEquals(2, db.readableDatabase.version)
             assertEquals("Студия & тест", after.shows.getValue(Samples.FEED).title)
             assertEquals(Samples.TRACK, after.last?.audio)
             assertEquals(45_000, after.position(checkNotNull(after.last)))
+        }
+    }
+
+    @Test
+    fun descriptionsPersistAndRefreshWithoutDetailsDoesNotEraseThem() {
+        val base = Rss.parse(Samples.FEED, Samples.rss().toByteArray())
+        val original = base.episodes.single()
+        val withDescription = Podcast.Episode(original.source, original.show, original.title,
+            original.audio, original.seconds, original.published, "First paragraph\n\nSecond paragraph")
+        Library(app).use { db ->
+            db.save(Podcast(base.source, base.title, listOf(withDescription)), false)
+            db.position(withDescription, 12_000)
+        }
+        Library(app).use { db ->
+            db.save(base, true)
+            val saved = db.load()
+            assertEquals(withDescription.description, saved.feed.single().description)
+            assertEquals(12_000, saved.position(saved.feed.single()))
+        }
+    }
+
+    @Test
+    fun feedRefreshKeepsOnlyExplicitOfflineEpisodesMissingFromSource() {
+        val source = Samples.FEED
+        val kept = Podcast.Episode(source, "Old show", "Older", Samples.TRACK, 22, 5, "Kept")
+        val dropped = Podcast.Episode(source, "Old show", "Dropped", "https://example.invalid/dropped.mp3", 32, 6)
+        val incoming = Podcast.Episode(source, "New show", "Latest", "https://example.invalid/latest.mp3", 88, 7)
+        Library(app).use { db ->
+            db.save(Podcast(source, "Old show", listOf(kept, dropped)), false)
+            db.position(kept, 12_000)
+            db.save(Podcast(source, "New show", listOf(incoming)), true) { it.same(kept) }
+            val saved = db.load()
+            assertEquals(listOf(incoming.audio, kept.audio), saved.shows.getValue(source).episodes.map { it.audio })
+            assertEquals("Kept", saved.last?.description)
+            assertEquals(12_000, saved.position(checkNotNull(saved.last)))
         }
     }
 

@@ -8,6 +8,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.nio.ByteBuffer
@@ -155,6 +156,98 @@ class DevicePlaybackTest {
                     engine.shutdown()
                 }
             }
+        }
+    }
+
+    @Test fun explicitDownloadPlaysOfflineAndSpeedAndPositionSurviveReopen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        check(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        val feed = "https://example.invalid/offline.xml"
+        val track = "https://example.invalid/offline.wav"
+        val episode = Podcast.Episode(feed, "Synthetic", "Offline sample", track, 5, 0L, "Text only")
+        val bytes = wav()
+        val copies = AtomicInteger()
+        val fixture = Transport(Transport.Connector { url ->
+            check(url.toString() == track)
+            copies.incrementAndGet()
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "audio/wav"
+                override fun getContentLengthLong() = bytes.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(bytes)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        val preferences = context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
+        val previousSpeed = preferences.getInt("speed10", -1)
+        val downloads = EpisodeDownloads.get(context)
+        assertEquals(TransferMode.NONE, downloads.view(episode).mode)
+        Library(context).use {
+            assertTrue("Use a disposable profile", it.load().shows.isEmpty())
+            it.save(Podcast(feed, episode.show, listOf(episode)), false)
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun await(label: String, predicate: (MainActivity) -> Boolean) {
+                    val end = SystemClock.elapsedRealtime() + 20_000
+                    while (SystemClock.elapsedRealtime() < end) {
+                        var found = false
+                        scenario.onActivity { found = predicate(it) }
+                        if (found) return
+                        SystemClock.sleep(60)
+                    }
+                    fail(label)
+                }
+
+                await("Library did not open") { it.ready }
+                scenario.onActivity { app ->
+                    val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                    assertTrue(views(root).any { it.contentDescription == "О приложении" })
+                    assertFalse(app.player.playing)
+                    app.requestDownload(episode, fixture)
+                    app.requestDownload(episode, fixture)
+                }
+                await("Foreground download never finished") { downloads.view(episode).mode == TransferMode.READY }
+                assertEquals(1, copies.get())
+                assertArrayEquals(bytes, downloads.offline(episode)?.readBytes())
+                scenario.onActivity { app ->
+                    app.downloaded()
+                    val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                    assertTrue(views(root).filterIsInstance<TextView>().any { it.text == "Скачано" })
+                    app.player.setSpeed(10)
+                    app.play(episode) // the actual feed/media host is deliberately nonexistent
+                }
+                await("The platform decoder did not play from the private file") {
+                    it.player.error == null && it.player.playing && it.player.position > 250
+                }
+                scenario.onActivity { app ->
+                    app.player.pause()
+                    app.player.seek(1700L)
+                    app.player.setSpeed(25)
+                    assertEquals(1700, app.player.position)
+                    assertFalse(app.player.playing)
+                }
+                scenario.recreate()
+                await("Position and speed were not restored without autoplay") { app ->
+                    app.ready && episode.same(app.player.episode) && app.player.speedTenths == 25 &&
+                        app.player.position == 1700 && !app.player.playing
+                }
+                assertEquals(1, copies.get())
+                scenario.onActivity { app ->
+                    downloads.delete(episode)
+                    assertNull(downloads.offline(episode))
+                    assertEquals(1700, app.library.position(episode))
+                    assertTrue(app.library.shows.containsKey(feed))
+                }
+            }
+        } finally {
+            downloads.delete(episode)
+            Library(context).use { it.remove(feed) }
+            val reset = preferences.edit()
+            if (previousSpeed < 0) reset.remove("speed10") else reset.putInt("speed10", previousSpeed)
+            assertTrue(reset.commit())
         }
     }
 }

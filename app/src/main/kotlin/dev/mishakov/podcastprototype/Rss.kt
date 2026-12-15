@@ -63,7 +63,7 @@ object Rss {
         if (reader.items.isEmpty()) throw Problem(Problem.EMPTY)
         return Podcast(url, reader.show, reader.items.map {
             Podcast.Episode(url, reader.show, it.title.ifEmpty { "Выпуск без названия" },
-                it.audio, it.seconds, it.published)
+                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description })
         })
     }
 
@@ -100,6 +100,8 @@ object Rss {
         var audio = ""
         var seconds = 0
         var published = 0L
+        var description = ""
+        var encoded = ""
     }
 
     private class Reader : DefaultHandler() {
@@ -125,6 +127,7 @@ object Rss {
             depth++
             elements++
             if (depth > 48 || elements > 160_000 || attrs.length > 120) reject(Problem.LIMIT)
+            if (descriptionField && depth > recording) append("<$name>")
             val plain = uri.isEmpty()
             when {
                 depth == 1 -> {
@@ -142,6 +145,8 @@ object Rss {
                 depth == 4 -> item?.let { current ->
                     when {
                         plain && (name == "title" || name == "pubDate") -> begin(name)
+                        plain && name == "description" -> begin("description")
+                        name == "encoded" && uri == "http://purl.org/rss/1.0/modules/content/" -> begin("encoded")
                         name == "duration" && ("itunes.com" in uri || plain) -> begin("duration")
                         plain && name == "enclosure" && current.audio.isEmpty() -> {
                             try {
@@ -163,18 +168,30 @@ object Rss {
             text.clear()
         }
 
+        private val descriptionField get() = recording != 0 && (field == "description" || field == "encoded")
+
+        private fun append(markup: String) {
+            val left = EpisodeDescription.RAW_LIMIT - text.length
+            if (left > 0) text.append(markup, 0, minOf(markup.length, left))
+        }
+
         override fun characters(buffer: CharArray, start: Int, count: Int) {
-            if (recording != 0 && text.length < 1024) text.append(buffer, start, minOf(count, 1024 - text.length))
+            if (recording == 0) return
+            val limit = if (descriptionField) EpisodeDescription.RAW_LIMIT else 1024
+            if (text.length < limit) text.append(buffer, start, minOf(count, limit - text.length))
         }
 
         override fun endElement(uri: String, name: String, qName: String?) {
+            if (descriptionField && depth > recording) append("</$name>")
             if (depth == recording) {
-                val value = displayText(text)
+                val value = if (descriptionField) EpisodeDescription.plain(text) else displayText(text)
                 when (field) {
                     "show" -> show = value
                     "title" -> item?.title = value
                     "pubDate" -> item?.published = date(value)
                     "duration" -> item?.seconds = duration(value)
+                    "description" -> if (value.isNotEmpty()) item?.description = value
+                    "encoded" -> if (value.isNotEmpty()) item?.encoded = value
                 }
                 recording = 0
             }

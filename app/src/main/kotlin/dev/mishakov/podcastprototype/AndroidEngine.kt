@@ -10,12 +10,18 @@ import android.media.MediaPlayer
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
 /** All platform player operations run on a single decoder looper. */
-class AndroidEngine(private val network: Transport) : Playback.Output {
+class AndroidEngine @JvmOverloads constructor(
+    private val network: Transport,
+    private val localCopy: (String) -> File? = { null },
+    private val localUnavailable: (String) -> Unit = {}
+) : Playback.Output, Playback.VariableSpeed {
     companion object {
         private fun speech() = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -62,38 +68,81 @@ class AndroidEngine(private val network: Transport) : Playback.Output {
     private val thread = HandlerThread("Podcast decoder").apply { start() }
     private val codecs = Handler(thread.looper)
     private val reads = Executors.newFixedThreadPool(2)
-    private var download: Future<*>? = null
+    @Volatile private var download: Future<*>? = null
     @Volatile private var generation = 0
     private var player: MediaPlayer? = null
     private var input: MediaDataSource? = null
     private var events: Playback.Events? = null
     private var active = false
+    private var desiredPlayback = false
+    private var currentMs = 0
+    private var chosenSpeed = 10
+    private var announcedPrepared = false
+    private var decoderReady = false
     private var watchdog: Runnable? = null
 
     override fun prepare(address: String, events: Playback.Events) {
         val id = ++generation
-        val timeout = Runnable { if (generation == id) events.failed(Problem.WAIT) }
+        val local = try { localCopy(address) } catch (_: Exception) { null }
+        codecs.post {
+            if (generation != id) return@post
+            desiredPlayback = false
+            currentMs = 0
+            announcedPrepared = false
+            if (local != null) {
+                open(id, address, local, null, events)
+            } else openNetwork(id, address, events)
+        }
+        armWatchdog(id, events)
+    }
+
+    private fun armWatchdog(id: Int, target: Playback.Events) {
+        watchdog?.let { ui.removeCallbacks(it) }
+        val timeout = Runnable { if (generation == id) target.failed(Problem.WAIT) }
         watchdog = timeout
         ui.postDelayed(timeout, 50_000)
+    }
+
+    private fun openNetwork(id: Int, address: String, target: Playback.Events) {
         download = reads.submit {
             try {
-                val stream = network.audio(address)
-                if (generation != id || !codecs.post { open(id, stream, events) }) stream.close()
+                val audio = network.audio(address)
+                if (generation != id || !codecs.post { open(id, address, null, audio, target) }) audio.close()
             } catch (e: Exception) {
                 val reason = Problem.message(e, Problem.AUDIO)
-                ui.post { if (id == generation) events.failed(reason) }
+                ui.post { if (id == generation) target.failed(reason) }
             }
         }
     }
 
-    private fun open(id: Int, stream: Transport.Audio, target: Playback.Events) {
+    private fun open(
+        id: Int, address: String, local: File?, stream: Transport.Audio?, target: Playback.Events
+    ) {
         if (generation != id) {
-            stream.close()
+            stream?.close()
             return
         }
         events = target
-        val source = dataSource(stream)
+        val source = stream?.let(::dataSource)
         input = source
+        fun rejected() {
+            if (generation != id) return
+            if (local == null) {
+                fail(target)
+                return
+            }
+            // One fallback, only after the local decoder rejected the file. Retain
+            // the user's play/pause and seek commands while the network reopens.
+            clearDecoder()
+            events = target
+            ui.post {
+                if (id == generation) {
+                    runCatching { localUnavailable(address) }
+                    armWatchdog(id, target)
+                }
+            }
+            openNetwork(id, address, target)
+        }
         try {
             val decoder = MediaPlayer()
             player = decoder
@@ -102,38 +151,57 @@ class AndroidEngine(private val network: Transport) : Playback.Output {
                 if (generation != id || player !== mp) return@setOnPreparedListener
                 try {
                     val length = mp.duration
-                    ui.post {
-                        if (id == generation) {
-                            watchdog?.let { ui.removeCallbacks(it) }
-                            target.prepared(length)
+                    decoderReady = true
+                    if (announcedPrepared) {
+                        if (currentMs > 0) mp.seekTo((if (length > 0) currentMs.coerceAtMost(length) else currentMs).toLong(), MediaPlayer.SEEK_CLOSEST)
+                        if (desiredPlayback) begin(mp)
+                        ui.post { if (generation == id) watchdog?.let { ui.removeCallbacks(it) } }
+                    } else {
+                        announcedPrepared = true
+                        ui.post {
+                            if (id == generation) {
+                                watchdog?.let { ui.removeCallbacks(it) }
+                                target.prepared(length)
+                            }
                         }
                     }
                 } catch (_: RuntimeException) {
-                    fail(target)
+                    rejected()
                 }
             }
             decoder.setOnCompletionListener { mp ->
                 if (id == generation && player === mp) {
                     active = false
-                    ui.post { target.finished() }
+                    ui.post { if (id == generation) target.finished() }
                 }
             }
             decoder.setOnErrorListener { mp, _, _ ->
-                if (id == generation && player === mp) {
-                    active = false
-                    fail(target)
-                }
+                if (id == generation && player === mp) rejected()
                 true
             }
-            decoder.setDataSource(source)
+            if (local != null) FileInputStream(local).use { decoder.setDataSource(it.fd) }
+            else decoder.setDataSource(requireNotNull(source))
             decoder.prepareAsync()
         } catch (_: Exception) {
-            fail(target)
+            rejected()
         }
     }
 
     private fun fail(target: Playback.Events?) {
-        if (target != null) ui.post { target.failed(Problem.AUDIO) }
+        val id = generation
+        if (target != null) ui.post { if (generation == id) target.failed(Problem.AUDIO) }
+    }
+
+    private fun clearDecoder() {
+        active = false
+        decoderReady = false
+        codecs.removeCallbacks(progress)
+        val oldPlayer = player
+        val oldInput = input
+        player = null
+        input = null
+        runCatching { oldPlayer?.release() }
+        runCatching { oldInput?.close() }
     }
 
     private val progress = object : Runnable {
@@ -144,7 +212,9 @@ class AndroidEngine(private val network: Transport) : Playback.Output {
             try {
                 val position = decoder.currentPosition
                 val duration = decoder.duration
-                ui.post { target.tick(position, duration) }
+                val id = generation
+                currentMs = position
+                ui.post { if (generation == id) target.tick(position, duration) }
                 codecs.postDelayed(this, 500)
             } catch (_: RuntimeException) {
                 fail(target)
@@ -152,34 +222,57 @@ class AndroidEngine(private val network: Transport) : Playback.Output {
         }
     }
 
-    private fun command(work: (MediaPlayer) -> Unit) {
+    private fun command(work: () -> Unit) {
         val id = generation
         codecs.post {
             if (id != generation) return@post
-            val decoder = player ?: return@post
             try {
-                work(decoder)
+                work()
             } catch (_: RuntimeException) {
                 fail(events)
             }
         }
     }
 
-    override fun start() = command {
-        it.start()
+    private fun applySpeed(decoder: MediaPlayer) {
+        val params = decoder.playbackParams
+        decoder.playbackParams = params.setSpeed(chosenSpeed / 10f).setPitch(1f)
+    }
+
+    private fun begin(decoder: MediaPlayer) {
+        // Applying nonzero PlaybackParams on a paused MediaPlayer may itself
+        // start playback. Only touch those params for an actual play request.
+        decoder.start()
+        applySpeed(decoder)
         active = true
         codecs.removeCallbacks(progress)
         codecs.postDelayed(progress, 250)
     }
 
+    override fun speed(tenths: Int) = command {
+        if (tenths in 10..25) {
+            chosenSpeed = tenths
+            if (active && decoderReady) player?.let(::applySpeed)
+        }
+    }
+
+    override fun start() = command {
+        desiredPlayback = true
+        if (decoderReady) player?.let(::begin)
+    }
+
     override fun pause() = command {
-        active = false
-        codecs.removeCallbacks(progress)
-        it.pause()
+        desiredPlayback = false
+        if (active) {
+            active = false
+            codecs.removeCallbacks(progress)
+            player?.pause()
+        }
     }
 
     override fun seek(positionMs: Int) = command {
-        it.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
+        currentMs = positionMs
+        if (decoderReady) player?.seekTo(positionMs.toLong(), MediaPlayer.SEEK_CLOSEST)
     }
 
     override fun release() {
@@ -187,16 +280,8 @@ class AndroidEngine(private val network: Transport) : Playback.Output {
         watchdog?.let { ui.removeCallbacks(it) }
         download?.cancel(true)
         codecs.post {
-            active = false
-            codecs.removeCallbacks(progress)
-            player?.release()
-            try {
-                input?.close()
-            } catch (_: IOException) {
-                // Already released by the decoder.
-            }
-            player = null
-            input = null
+            desiredPlayback = false
+            clearDecoder()
             events = null
         }
     }

@@ -8,11 +8,12 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   debug:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -35,7 +36,15 @@ jobs:
       - name: Give this disposable runner access to KVM
         run: sudo chown "$USER" /dev/kvm
 
-      - name: Launch APK and play synthetic PCM through Android MediaPlayer
+      - name: Download the exact previously accepted Kotlin prototype for the migration proof
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49519039342
+          name: AwesomeCast-test-APK
+          path: ${{ runner.temp }}/accepted
+
+      - name: Verify streaming, explicit offline playback, database upgrade and separate beta install
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
@@ -49,7 +58,9 @@ jobs:
             test "$(df -Pm "$HOME" | awk 'NR == 2 { print $4 }')" -ge 7400
           emulator-boot-timeout: 360
           disable-animations: true
-          script: gradle --console=plain :app:connectedDebugAndroidTest
+          script: |
+            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true :app:connectedDebugAndroidTest :app:assembleRelease
+            bash tools/ci_verify_beta_upgrade.sh
 
       - name: JVM tests, Robolectric, lint and test builds
         run: |
@@ -61,7 +72,8 @@ jobs:
           import os, pathlib, xml.etree.ElementTree as xml
           root = pathlib.Path('app/build')
           required = {'TransportTest': 5, 'RssTest': 7, 'LaunchTest': 5, 'PlaybackTest': 3,
-                      'LibraryTest': 1, 'PrototypeCompatibilityTest': 2}
+                      'LibraryTest': 1, 'PrototypeCompatibilityTest': 4, 'EpisodeDescriptionTest': 4,
+                      'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2}
           passed = {}
           for result in sorted((root / 'test-results/testDebugUnitTest').rglob('TEST-*.xml')):
               report = xml.parse(result).getroot()
@@ -82,7 +94,7 @@ jobs:
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY
 
-      - name: Require both device cases and verify APK identity
+      - name: Require device cases and verify both APK identities
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -92,18 +104,19 @@ jobs:
               for case in xml.parse(result).iter('testcase'):
                   assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
                   found.add(case.attrib['name'])
-          expected = {'launcherStartsEmptyAndRejectsUnencryptedAddress', 'syntheticRssToAndroidDecoderAndForegroundControls'}
+          expected = {'launcherStartsEmptyAndRejectsUnencryptedAddress', 'syntheticRssToAndroidDecoderAndForegroundControls',
+                      'explicitDownloadPlaysOfflineAndSpeedAndPositionSurviveReopen'}
           assert expected <= found, found
           print('PASS Android API 35:', ', '.join(sorted(found)))
           PY
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/verified"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/AwesomeCast-0.1.1-kotlin-test.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/AwesomeCast-0.2.0-beta.1-debug.apk"
           cd "$RUNNER_TEMP/verified"
-          apk=AwesomeCast-0.1.1-kotlin-test.apk
+          apk=AwesomeCast-0.2.0-beta.1-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='2' versionName='0.1.1-kotlin-test'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='3' versionName='0.2.0-beta.1'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
           # Read the two manifest integers by value. The human-readable
           # badging format differs between Android build-tools versions.
@@ -117,6 +130,49 @@ jobs:
           test "$target" = 36
           wc -c "$apk"
           sha256sum "$apk" | tee SHA256SUMS.txt
+
+      - name: Prepare and verify the unsigned beta input
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/AwesomeCast-0.2.0-beta.1-unsigned.apk"
+          cd "$RUNNER_TEMP/unsigned"
+          apk=AwesomeCast-0.2.0-beta.1-unsigned.apk
+          if "$tools/apksigner" verify "$apk"; then exit 1; fi
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "package: name='dev.mishakov.awesomecast' versionCode='3' versionName='0.2.0-beta.1'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/beta-badging.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/beta-badging.txt"; then exit 1; fi
+          analyzer="$(command -v apkanalyzer || echo "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer")"
+          test "$("$analyzer" manifest min-sdk "$apk" | tail -n 1)" = 26
+          test "$("$analyzer" manifest target-sdk "$apk" | tail -n 1)" = 36
+          "$analyzer" manifest print "$apk" > "$RUNNER_TEMP/verified-beta-manifest.xml"
+          python3 - "$RUNNER_TEMP/verified-beta-manifest.xml" <<'PYMANIFEST'
+          import sys
+          import xml.etree.ElementTree as xml
+          android = '{http://schemas.android.com/apk/res/android}'
+          root = xml.parse(sys.argv[1]).getroot()
+          app = root.find('application')
+          assert root.get('package') == 'dev.mishakov.awesomecast'
+          assert app.get(android+'allowBackup') == 'false'
+          assert app.get(android+'usesCleartextTraffic') == 'false'
+          assert app.get(android+'debuggable', 'false') == 'false'
+          services = app.findall('service')
+          service = next(s for s in services if s.get(android+'name').endswith('.EpisodeDownloadService'))
+          assert service.get(android+'exported') == 'false'
+          print('PASS private storage, TLS-only, non-debuggable beta and non-exported download service.')
+          PYMANIFEST
+          wc -c "$apk"
+          sha256sum "$apk" | tee SHA256SUMS.txt
+
+      - name: Save the unsigned private beta input
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AwesomeCast-unsigned-beta
+          path: ${{ runner.temp }}/unsigned/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Save verified debug APK, never signing keys
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

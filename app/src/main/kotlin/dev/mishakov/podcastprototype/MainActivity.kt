@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -20,6 +21,8 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
 import java.util.concurrent.Executors
@@ -31,16 +34,22 @@ open class MainActivity : Activity(), Playback.Listener {
     private companion object {
         // Serialize position writes, close and reopen across Activity recreation.
         val disk = Executors.newSingleThreadExecutor()
+        const val RELEASES = "https://github.com/mishakov1c/awesome-cast/releases"
     }
 
     private val requests = Executors.newFixedThreadPool(2)
     private val ui = Handler(Looper.getMainLooper())
     private val operation = AtomicInteger()
-    private var download: Future<*>? = null
+    private var feedRequest: Future<*>? = null
     private lateinit var store: Library
     private lateinit var transport: Transport
     private lateinit var engine: AndroidEngine
     private lateinit var screen: Screen
+    internal lateinit var downloads: EpisodeDownloads
+        private set
+    private val transferChanged: (String, Boolean) -> Unit = { id, structural ->
+        if (!disposed && visible && ready) screen.bindDownload(id, structural)
+    }
     private var disposed = false
     private var visible = false
     private var saving = false
@@ -56,6 +65,8 @@ open class MainActivity : Activity(), Playback.Listener {
     @JvmField var channel: String? = null
     @JvmField var ready = false
     var timeline = false
+        private set
+    var offlineShelf = false
         private set
     var adding = false
         private set
@@ -105,13 +116,22 @@ open class MainActivity : Activity(), Playback.Listener {
 
         store = Library(this)
         transport = createTransport()
-        engine = AndroidEngine(transport)
-        player = Playback(engine, AndroidEngine.focus(this) { player.pause() }, this)
+        val playerSettings = getSharedPreferences("playback", MODE_PRIVATE)
+        downloads = EpisodeDownloads.get(this)
+        engine = AndroidEngine(transport, localCopy = { address ->
+            player.episode?.takeIf { it.audio == address }?.let(downloads::offline)
+        }, localUnavailable = { address ->
+            player.episode?.takeIf { it.audio == address }?.let(downloads::unusable)
+        })
+        player = Playback(engine, AndroidEngine.focus(this) { player.pause() }, this,
+            initialSpeed = playerSettings.getInt("speed10", 10),
+            saveSpeed = { playerSettings.edit().putInt("speed10", it).apply() })
         screen = Screen(this, shell, design)
         screen.loading()
         disk.execute {
             try {
                 val current = store.load()
+                downloads.prune(current.feed)
                 post {
                     ready = true
                     library = current
@@ -132,6 +152,8 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
+        downloads.addListener(transferChanged)
+        if (ready) screen.bindDownload("", true)
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(unplugged, filter, Context.RECEIVER_NOT_EXPORTED)
         else registerReceiver(unplugged, filter)
@@ -139,6 +161,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
     override fun onStop() {
         visible = false
+        downloads.removeListener(transferChanged)
         unregisterReceiver(unplugged)
         player.stop()
         changed(true)
@@ -181,7 +204,7 @@ open class MainActivity : Activity(), Playback.Listener {
                 channel = null
                 screen.restore()
             }
-            timeline -> section(false)
+            timeline || offlineShelf -> section(false)
             else -> finish()
         }
     }
@@ -191,10 +214,15 @@ open class MainActivity : Activity(), Playback.Listener {
         getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
     }
 
-    fun section(feed: Boolean) {
+    fun section(feed: Boolean) = openShelf(feed, false)
+
+    fun downloaded() = openShelf(false, true)
+
+    private fun openShelf(feed: Boolean, offline: Boolean) {
         if (!ready || fetching || saving) return
         dismissKeyboard()
         timeline = feed
+        offlineShelf = offline
         expanded = false
         adding = false
         channel = null
@@ -244,7 +272,7 @@ open class MainActivity : Activity(), Playback.Listener {
         val id = operation.incrementAndGet()
         fetching = true
         screen.busy(true)
-        download = requests.submit {
+        feedRequest = requests.submit {
             try {
                 val next = transport.feed(address)
                 post { if (operation.get() == id) commitFeed(id, next, refresh) }
@@ -258,7 +286,7 @@ open class MainActivity : Activity(), Playback.Listener {
         saving = true
         disk.execute {
             try {
-                store.save(next, refresh)
+                store.save(next, refresh, downloads::retain)
                 val updated = store.load()
                 post {
                     saving = false
@@ -286,14 +314,14 @@ open class MainActivity : Activity(), Playback.Listener {
 
     private fun cancel() {
         operation.incrementAndGet()
-        download?.cancel(true)
+        feedRequest?.cancel(true)
         fetching = false
     }
 
     fun unsubscribe(show: Podcast) {
         if (fetching || saving) return
         AlertDialog.Builder(this).setTitle("Удалить подписку?")
-            .setMessage("«" + show.title + "» и позиции прослушивания исчезнут с этого устройства.")
+            .setMessage("«" + show.title + "», скачанные выпуски и позиции исчезнут с этого устройства.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить") { _, _ ->
                 saving = true
@@ -301,6 +329,7 @@ open class MainActivity : Activity(), Playback.Listener {
                 disk.execute {
                     try {
                         store.remove(show.source)
+                        for (episode in show.episodes) runCatching { downloads.delete(episode) }
                         val next = store.load()
                         post {
                             library = next
@@ -321,6 +350,89 @@ open class MainActivity : Activity(), Playback.Listener {
         if (!visible || saving) return
         if (!episode.same(player.episode)) player.select(episode, library.position(episode))
         player.toggle()
+    }
+
+    internal fun episodeActions(episode: Podcast.Episode) {
+        if (!visible || saving) return
+        val view = downloads.view(episode)
+        val operation = when (view.mode) {
+            TransferMode.NONE -> "Скачать"
+            TransferMode.QUEUED, TransferMode.DOWNLOADING -> "Отменить загрузку"
+            TransferMode.READY -> "Удалить скачанное"
+            TransferMode.FAILED -> "Повторить загрузку"
+        }
+        val choices = if (view.mode == TransferMode.FAILED)
+            arrayOf("Описание выпуска", operation, "Очистить загрузку") else
+            arrayOf("Описание выпуска", operation)
+        AlertDialog.Builder(this).setTitle(episode.title).setItems(choices) { _, which ->
+            when (which) {
+                0 -> describe(episode)
+                1 -> when (view.mode) {
+                    TransferMode.QUEUED, TransferMode.DOWNLOADING -> downloads.cancel(episode)
+                    TransferMode.READY -> removeDownload(episode)
+                    else -> requestDownload(episode)
+                }
+                2 -> removeDownload(episode)
+            }
+        }.setNegativeButton("Закрыть", null).show()
+    }
+
+    internal fun requestDownload(episode: Podcast.Episode, via: Transport = transport) {
+        if (!visible || saving) return
+        try {
+            if (downloads.enqueue(episode, via) && !EpisodeDownloadService.request(this)) {
+                downloads.startFailed(episode)
+                toast("Не удалось начать загрузку.")
+            }
+        } catch (e: Exception) {
+            toast(Problem.message(e, DOWNLOAD_SPACE))
+        }
+    }
+
+    private fun removeDownload(episode: Podcast.Episode) {
+        AlertDialog.Builder(this).setTitle("Удалить скачанное?")
+            .setMessage("Подписка и позиция останутся. Для следующего воспроизведения понадобится интернет.")
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Удалить") { _, _ ->
+                try { downloads.delete(episode) } catch (e: Exception) {
+                    toast(Problem.message(e, "Файл не удалось удалить."))
+                }
+            }.show()
+    }
+
+    internal fun describe(episode: Podcast.Episode) {
+        val d = Design(this)
+        val scroll = ScrollView(this)
+        val copy = TextView(this).apply {
+            text = episode.description.ifBlank { "Автор не добавил описание к выпуску." }
+            this.textSize = 16f
+            setTextColor(d.text)
+            autoLinkMask = 0
+            linksClickable = false
+            setTextIsSelectable(true)
+            setPadding(d.dp(24), d.dp(8), d.dp(24), d.dp(16))
+        }
+        scroll.addView(copy)
+        AlertDialog.Builder(this).setTitle(episode.title).setView(scroll)
+            .setPositiveButton("Закрыть", null).show()
+    }
+
+    internal fun about() {
+        if (!visible || fetching || saving) return
+        @Suppress("DEPRECATION")
+        val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        AlertDialog.Builder(this).setTitle("О приложении")
+            .setMessage("AwesomeCast " + version + "\n\n" +
+                "Релизы в приватном репозитории. Браузер откроет список версий; " +
+                "может понадобиться вход в GitHub. Сравните версию здесь с последней на странице.")
+            .setPositiveButton("Проверить в GitHub") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)).addCategory(Intent.CATEGORY_BROWSABLE))
+                } catch (_: RuntimeException) {
+                    toast("Не удалось открыть GitHub в браузере.")
+                }
+            }
+            .setNegativeButton("Закрыть", null).show()
     }
 
     override fun changed(structural: Boolean) {

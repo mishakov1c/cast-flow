@@ -6,6 +6,7 @@ import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Proxy
@@ -89,10 +90,14 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
         }
     }
 
-    private fun open(value: String, offset: Long, deadline: Long): HttpURLConnection {
+    private fun open(
+        value: String, offset: Long, deadline: Long,
+        download: Boolean = false, canceled: () -> Boolean = { false }
+    ): HttpURLConnection {
         var next = Link.https(value)
         repeat(6) {
             timeLeft(deadline)
+            if (canceled()) throw InterruptedIOException()
             val conn = connector.connect(URI.create(next).toURL())
             var keep = false
             try {
@@ -101,10 +106,10 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                 conn.connectTimeout = 10_000
                 conn.readTimeout = 25_000
                 conn.setRequestProperty("User-Agent", "Podcasts-RSS-Prototype/0.1")
-                if (offset >= 0) {
+                if (offset >= 0 || download) {
                     conn.setRequestProperty("Accept-Encoding", "identity")
                     conn.setRequestProperty("Accept", "audio/*, application/octet-stream;q=0.8, */*;q=0.1")
-                    conn.setRequestProperty("Range", "bytes=$offset-" + (offset + RANGE_BYTES - 1))
+                    if (offset >= 0) conn.setRequestProperty("Range", "bytes=$offset-" + (offset + RANGE_BYTES - 1))
                 } else {
                     conn.setRequestProperty("Accept", "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1")
                     conn.setRequestProperty("Accept-Encoding", "gzip")
@@ -119,6 +124,50 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
             }
         }
         throw Problem("Слишком много перенаправлений. Проверьте ссылку.")
+    }
+
+    /** Full, bounded transfer. No URL or header from an RSS response is exposed in status text. */
+    @Throws(IOException::class)
+    internal fun copyEpisode(
+        source: String, output: OutputStream, canceled: () -> Boolean,
+        progress: (Long, Long) -> Unit
+    ) {
+        val end = System.nanoTime() + TimeUnit.MINUTES.toNanos(30)
+        fun check() {
+            timeLeft(end)
+            if (canceled()) throw InterruptedIOException()
+        }
+        val conn = open(source, -1L, end, download = true, canceled = canceled)
+        try {
+            if (conn.responseCode != 200) throw response(conn.responseCode, true)
+            val type = conn.contentType?.lowercase(Locale.ROOT)?.substringBefore(';')?.trim()
+            if (type != null && type !in binaryTypes && !Link.playable(type, source)) throw Problem(Problem.AUDIO)
+            val encoding = conn.contentEncoding
+            if (!encoding.isNullOrEmpty() && !encoding.equals("identity", true)) throw IOException()
+            val expected = conn.contentLengthLong
+            if (expected > EPISODE_CAP) throw Problem(DOWNLOAD_SIZE)
+            if (expected == 0L) throw IOException()
+            var bytes = 0L
+            progress(bytes, expected)
+            conn.inputStream.use { input ->
+                val chunk = ByteArray(65_536)
+                while (true) {
+                    check()
+                    val count = input.read(chunk)
+                    check()
+                    if (count < 0) break
+                    if (count == 0) throw IOException()
+                    bytes += count
+                    if (bytes > EPISODE_CAP) throw Problem(DOWNLOAD_SIZE)
+                    if (expected >= 0 && bytes > expected) throw IOException()
+                    output.write(chunk, 0, count)
+                    progress(bytes, expected)
+                }
+            }
+            if (bytes == 0L || expected >= 0 && bytes != expected) throw IOException()
+        } finally {
+            conn.disconnect()
+        }
     }
 
     @Throws(IOException::class)
