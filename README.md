@@ -4,9 +4,9 @@
 
 ## Скриншоты
 
-Примеры из CI на тестовых данных: добавление RSS и лента с мини-плеером.
+Примеры из CI на тестовых данных: добавление RSS, полноэкранный плеер и загрузки.
 
-<img src="docs/screenshots/add-feed.png" alt="Добавление RSS-подписки" width="220"> <img src="docs/screenshots/timeline.png" alt="Лента выпусков и мини-плеер" width="220">
+<img src="docs/screenshots/add-feed.png" alt="Добавление RSS-подписки" width="220"> <img src="docs/screenshots/player.png" alt="Плеер выпуска и настройка скорости" width="220"> <img src="docs/screenshots/downloads.png" alt="Загрузки выпусков и мини-плеер" width="220">
 
 ## Установка
 
