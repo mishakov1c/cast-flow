@@ -55,11 +55,19 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun prepareOnActualPreviousBeta() {
         enabled()
-        assertEquals("0.2.0-beta.1", version())
-        assertEquals("AwesomeCast Beta", context.applicationInfo.loadLabel(context.packageManager).toString())
+        val expected = requireNotNull(InstrumentationRegistry.getArguments().getString("previousBetaVersion"))
+        val oldSchema = when (expected) {
+            "0.2.0-beta.1" -> 2
+            "0.2.0-beta.2" -> 3
+            else -> error("Unexpected historical APK")
+        }
+        assertEquals(expected, version())
+        val oldLabel = if (oldSchema == 2) "AwesomeCast Beta" else "Castflow"
+        assertEquals(oldLabel, context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
         assertEquals(TransferMode.NONE, downloads.view(ep).mode)
         Library(context).use {
+            assertEquals(oldSchema, it.readableDatabase.version)
             assertTrue(it.load().shows.isEmpty())
             it.save(Podcast(ep.source, ep.show, listOf(ep)), false)
             it.position(ep, 4100)
@@ -85,7 +93,7 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay() {
         enabled()
-        assertEquals("0.2.0-beta.2", version())
+        assertEquals("0.2.0-beta.3", version())
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
         assertEquals(TransferMode.READY, downloads.view(ep).mode)

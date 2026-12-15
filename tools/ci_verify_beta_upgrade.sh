@@ -4,11 +4,13 @@ set -euo pipefail
 : "${ANDROID_HOME:?}"
 : "${RUNNER_TEMP:?}"
 test "${GITHUB_ACTIONS:-}" = 'true'
+test "${RUNNER_ENVIRONMENT:-}" = 'github-hosted'
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = '1'
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = '35'
 package=dev.mishakov.podcastprototype
 beta=dev.mishakov.awesomecast
-previous="$RUNNER_TEMP/accepted-beta/AwesomeCast-0.2.0-beta.1.apk"
+previous1="$RUNNER_TEMP/accepted-beta/AwesomeCast-0.2.0-beta.1.apk"
+previous2="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.2.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -18,10 +20,16 @@ proof="$RUNNER_TEMP/upgrade-proof"
 mkdir -p "$proof"
 
 cert() { "$signer" verify --print-certs "$1" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }'; }
-echo "b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173  $previous" | sha256sum -c
-test "$(cert "$previous")" = '8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1'
-"$build_tools/aapt2" dump badging "$previous" > "$proof/previous-diagnostics.txt"
-grep -F "package: name='$beta' versionCode='3' versionName='0.2.0-beta.1'" "$proof/previous-diagnostics.txt"
+production_fingerprint='8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1'
+verify_historical() {
+    local apk="$1" version="$2" code="$3" sha="$4"
+    printf '%s  %s\n' "$sha" "$apk" | sha256sum -c
+    test "$(cert "$apk")" = "$production_fingerprint"
+    "$build_tools/aapt2" dump badging "$apk" > "$proof/previous-$code-diagnostics.txt"
+    grep -F "package: name='$beta' versionCode='$code' versionName='$version'" "$proof/previous-$code-diagnostics.txt"
+}
+verify_historical "$previous1" '0.2.0-beta.1' 3 'b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173'
+verify_historical "$previous2" '0.2.0-beta.2' 4 '509cc5fa2b8cd8af2af27b3746445c8da4850e2233b19397089723e9619e3cb1'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -29,10 +37,12 @@ wake() {
 }
 probe() {
     local target="$1" case_name="$2" argument="$3" report="$4"
+    local extra=()
+    if [[ -n "${5:-}" ]]; then extra=(-e previousBetaVersion "$5"); fi
     wake
     if ! timeout 85s adb shell am instrument -w \
         -e class "dev.mishakov.podcastprototype.$case_name" \
-        -e "$argument" true "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/$report-diagnostics.txt" ||
+        -e "$argument" true "${extra[@]}" "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/$report-diagnostics.txt" ||
         ! grep -F 'OK (1 test)' "$proof/$report-diagnostics.txt"; then
         cat "$proof/$report-diagnostics.txt"
         adb logcat -d -b crash > "$proof/$report-crash-diagnostics.txt" 2>&1 || true
@@ -84,33 +94,29 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) 
 print('PASS installed launcher reads the historical v1 schema and migrates position without losing data.')
 PY
 
-# Prove the current release identity by running both real APK cores with a
-# shared disposable signer; do not store credentials or the CI key in GitHub.
+# Reuse only the disposable debug key Gradle already created during this job.
+# Never read a production keystore or create/sign a publishable release here.
 umask 077
-key_dir="$(mktemp -d "$RUNNER_TEMP/castflow-ci-sign.XXXXXX")"
-trap 'rm -rf "$key_dir"' EXIT
-export AC_TEST_KEY_PASSWORD
-AC_TEST_KEY_PASSWORD="$(openssl rand -hex 24)"
-keytool -genkeypair -storetype PKCS12 -keystore "$key_dir/test.p12" \
-    -alias upgrade-fixture -keyalg RSA -keysize 2048 -validity 2 \
-    -dname 'CN=Castflow disposable CI' -storepass:env AC_TEST_KEY_PASSWORD
+fixture_key="${ANDROID_USER_HOME:-$HOME/.android}/debug.keystore"
+test -f "$fixture_key"
+test "$(cert "$candidate")" != "$production_fingerprint"
 sign_fixture() {
-    "$signer" sign --ks "$key_dir/test.p12" --ks-key-alias upgrade-fixture \
-        --ks-pass env:AC_TEST_KEY_PASSWORD --out "$2" "$1"
+    "$signer" sign --ks "$fixture_key" --ks-key-alias androiddebugkey \
+        --ks-pass pass:android --key-pass pass:android --out "$2" "$1"
+    test "$(cert "$2")" = "$(cert "$candidate")"
 }
-sign_fixture "$previous" "$proof/prior-fixture.apk"
+sign_fixture "$previous1" "$proof/prior1-fixture.apk"
+sign_fixture "$previous2" "$proof/prior2-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
-test "$(cert "$proof/prior-fixture.apk")" = "$(cert "$proof/current-fixture.apk")"
-test "$(cert "$proof/beta-probe.apk")" = "$(cert "$proof/current-fixture.apk")"
-test "$(cert "$previous")" != "$(cert "$proof/current-fixture.apk")"
 
-# The old signed user build and the candidate must have the same application
-# ID. Android must reject a mismatched-signer update, not install a second app.
-adb install --no-incremental "$previous"
-incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
-printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
-adb uninstall "$beta" >/dev/null
+# Android must reject a wrong-signer update over either untouched production APK.
+for published in "$previous1" "$previous2"; do
+    adb install --no-incremental "$published"
+    incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
+    printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
+    adb uninstall "$beta" >/dev/null
+done
 
 # Fresh release opens a clean profile instead of importing the separate debug package.
 adb install --no-incremental "$proof/current-fixture.apk"
@@ -119,21 +125,26 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Install the exact previous code (re-signed only on this disposable emulator),
-# create a synthetic download and position through its app code, and update in place.
-adb install --no-incremental "$proof/prior-fixture.apk"
-adb install --no-incremental -t "$proof/beta-probe.apk"
-probe "$beta" 'PublishedBetaUpgradeProbe#prepareOnActualPreviousBeta' publishedBetaFixture beta1-seeded
-adb install --no-incremental -r "$proof/current-fixture.apk"
-probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture beta1-upgraded
+# Seed both exact historical APKs in separate clean emulator profiles. The
+# shared test signature simulates the owner keeping the same production signer;
+# package names, APK payloads, version codes and the in-place update are real.
+for number in 1 2; do
+    historical="0.2.0-beta.$number"
+    adb install --no-incremental "$proof/prior$number-fixture.apk"
+    adb install --no-incremental -t "$proof/beta-probe.apk"
+    probe "$beta" 'PublishedBetaUpgradeProbe#prepareOnActualPreviousBeta' publishedBetaFixture "beta$number-seeded" "$historical"
+    adb install --no-incremental -r "$proof/current-fixture.apk"
+    probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture "beta$number-upgraded"
+    adb shell pm path "$beta" | grep -F 'package:'
+    echo "PASS same-ID $historical to 0.2.0-beta.3 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    adb uninstall "$beta.test" >/dev/null
+    adb uninstall "$beta" >/dev/null
+done
 
 # The other package, its storage and the synthetic legacy profile still exist independently.
 adb shell pm path "$package" | grep -F 'package:'
-adb shell pm path "$beta" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS same-ID beta.1 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped.'
-adb uninstall "$beta.test" >/dev/null
-adb uninstall "$beta" >/dev/null
+echo 'PASS standalone debug prototype retained its independent v1 fixture after both beta upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null
