@@ -71,6 +71,8 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_6
+          # The default Pixel partition can exceed the space left on private runners.
+          disk-size: 2048M
           disable-animations: true
           script: gradle --console=plain :app:connectedDebugAndroidTest
 
