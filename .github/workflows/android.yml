@@ -279,13 +279,10 @@ jobs:
             image: '28'
             ram: '2048M'
             gpu: swiftshader_indirect
-            gpu-features: ''
           - sdk: 37
             image: '37.0'
             ram: '4096M'
             gpu: software
-            # Keep task snapshots, using copied rather than direct-memory readback.
-            gpu-features: '-feature -GLDirectMem'
     env:
       AC_PLAYBACK_SDK: ${{ matrix.sdk }}
     steps:
@@ -306,6 +303,22 @@ jobs:
           sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
           gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
           sudo chown "$USER" /dev/kvm
+      # The emulator action prepends cmdline-tools/latest to PATH. On the
+      # hosted image that points to 12.0, which writes android-0 for 37.0 AVDs.
+      - name: Create API 37 AVD with the pinned command-line tools
+        if: matrix.sdk == 37
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_SDK_ROOT/cmdline-tools/22.0/bin"
+          image='system-images;android-37.0;default;x86_64'
+          "$tools/sdkmanager" --version
+          "$tools/sdkmanager" --install "$image"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          test ! -e "$ANDROID_AVD_HOME/castflow-api37.avd"
+          printf 'no\n' | "$tools/avdmanager" create avd -n castflow-api37 --package "$image" --device pixel_6
+          grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/castflow-api37.ini"
+
       - name: Run native background media cases (must not skip)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -314,14 +327,14 @@ jobs:
           target: default
           ram-size: ${{ matrix.ram }}
           profile: pixel_6
-          emulator-options: >-
-            -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim
-            ${{ matrix.gpu-features }}
+          avd-name: ${{ matrix.sdk == 37 && 'castflow-api37' || 'test' }}
+          force-avd-creation: ${{ matrix.sdk != 37 }}
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 480
           disable-animations: true
           pre-emulator-launch-script: |
             df -h "$HOME"
-            if [ "$AC_PLAYBACK_SDK" = 37 ]; then test "$(command -v avdmanager)" = "$ANDROID_SDK_ROOT/cmdline-tools/22.0/bin/avdmanager" && grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/test.ini"; fi
+            if [ "$AC_PLAYBACK_SDK" = 37 ]; then grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/castflow-api37.ini"; fi
           script: bash tools/ci_background_device.sh
       - name: Keep synthetic playback proof
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
