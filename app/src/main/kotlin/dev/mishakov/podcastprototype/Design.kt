@@ -164,6 +164,11 @@ class Design(private val context: Context) {
                     path.lineTo(12f, 16f)
                     path.lineTo(19f, 9f)
                 }
+                "reorder" -> {
+                    canvas.drawLine(5f, 7f, 19f, 7f, pen)
+                    canvas.drawLine(5f, 12f, 19f, 12f, pen)
+                    canvas.drawLine(5f, 17f, 19f, 17f, pen)
+                }
                 "more" -> {
                     pen.style = Paint.Style.FILL
                     repeat(3) { canvas.drawCircle(5f + it * 7f, 12f, 1.8f, pen) }

@@ -161,6 +161,37 @@ class DevicePlaybackTest {
         }
     }
 
+    @Test fun anUnavailableAutoNextFileNeverStartsNetwork() {
+        val hits = AtomicInteger()
+        val net = Transport(Transport.Connector {
+            hits.incrementAndGet()
+            error("An automatic local continuation cannot use the network")
+        })
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<String?>()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var engine: AndroidEngine
+        try {
+            instrumentation.runOnMainSync {
+                engine = AndroidEngine(net, localCopy = { null }, allowNetworkFallback = false)
+                engine.prepare("https://example.invalid/missing.wav", object : Playback.Events {
+                    override fun prepared(durationMs: Int) { completed.countDown() }
+                    override fun tick(positionMs: Int, durationMs: Int) = Unit
+                    override fun finished() = Unit
+                    override fun failed(reason: String) {
+                        failure.set(reason)
+                        completed.countDown()
+                    }
+                })
+            }
+            assertTrue("Missing local file did not resolve promptly", completed.await(10, TimeUnit.SECONDS))
+            assertEquals(DOWNLOAD_MISSING, failure.get())
+            assertEquals(0, hits.get())
+        } finally {
+            instrumentation.runOnMainSync { engine.shutdown() }
+        }
+    }
+
     @Test fun explicitDownloadPlaysOfflineAndSpeedAndPositionSurviveReopen() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
@@ -236,7 +267,7 @@ class DevicePlaybackTest {
                     app.ready && episode.same(app.player.episode) && app.player.speedTenths == 25 &&
                         app.player.position == 1700 && !app.player.playing
                 }
-                scenario.onActivity { it.player.toggle() }
+                scenario.onActivity { it.togglePlayback() }
                 await("The resumed local MediaPlayer could not play at the stored 2.5× speed") {
                     it.player.error == null && it.player.playing && it.player.position > 2000
                 }
@@ -251,6 +282,13 @@ class DevicePlaybackTest {
                 }
             }
         } finally {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            instrumentation.runOnMainSync {
+                PlaybackRuntime.get(context).apply {
+                    select(null, 0)
+                    player.setSpeed(if (previousSpeed < 0) 10 else previousSpeed)
+                }
+            }
             downloads.delete(episode)
             Library(context).use { it.remove(feed) }
             val reset = preferences.edit()

@@ -9,12 +9,14 @@ import java.io.File
 
 /** The no-backup path and existing rows match the Java prototype. */
 class Library(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, File(context.noBackupFilesDir, "subscriptions.db").absolutePath, null, 2
+    context.applicationContext, File(context.noBackupFilesDir, "subscriptions.db").absolutePath, null, 3
 ) {
     class State {
         @JvmField val shows = linkedMapOf<String, Podcast>()
         @JvmField val feed = mutableListOf<Podcast.Episode>()
         val positions = linkedMapOf<Podcast.Episode, Int>()
+        val listened = hashSetOf<String>()
+        fun listenedTo(episode: Podcast.Episode) = episodeKey(episode) in listened
         @JvmField var last: Podcast.Episode? = null
 
         fun position(episode: Podcast.Episode): Int =
@@ -29,12 +31,14 @@ class Library(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE TABLE podcasts(url TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)")
         db.execSQL("CREATE TABLE episodes(channel TEXT NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE," +
             " audio TEXT NOT NULL, name TEXT NOT NULL, seconds INTEGER NOT NULL, published INTEGER NOT NULL," +
-            " lastMs INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT '', PRIMARY KEY(channel, audio))")
+            " lastMs INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT ''," +
+            " listened INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(channel, audio))")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "Unsupported library version" }
-        db.execSQL("ALTER TABLE episodes ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        check(oldVersion in 1..2 && newVersion == 3) { "Unsupported library version" }
+        if (oldVersion < 2) db.execSQL("ALTER TABLE episodes ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE episodes ADD COLUMN listened INTEGER NOT NULL DEFAULT 0")
     }
 
     fun load(): State {
@@ -46,7 +50,7 @@ class Library(context: Context) : SQLiteOpenHelper(
                 val url = channels.getString(0)
                 val title = channels.getString(1)
                 val entries = mutableListOf<Podcast.Episode>()
-                db.rawQuery("SELECT name,audio,seconds,published,lastMs,touched,description FROM episodes " +
+                db.rawQuery("SELECT name,audio,seconds,published,lastMs,touched,description,listened FROM episodes " +
                     "WHERE channel=? ORDER BY rowid", arrayOf(url)).use { rows ->
                     while (rows.moveToNext()) {
                         val ep = Podcast.Episode(url, title, rows.getString(0), rows.getString(1),
@@ -54,6 +58,7 @@ class Library(context: Context) : SQLiteOpenHelper(
                         entries.add(ep)
                         val offset = rows.getInt(4)
                         if (offset > 0) state.positions[ep] = offset
+                        if (rows.getInt(7) == 1) state.listened.add(episodeKey(ep))
                         val touched = rows.getLong(5)
                         if (touched > latest) {
                             latest = touched
@@ -69,7 +74,7 @@ class Library(context: Context) : SQLiteOpenHelper(
         return state
     }
 
-    private data class Previous(val position: Long, val touched: Long, val episode: Podcast.Episode)
+    private data class Previous(val position: Long, val touched: Long, val episode: Podcast.Episode, val listened: Int)
 
     @Throws(Problem::class)
     @JvmOverloads
@@ -79,15 +84,16 @@ class Library(context: Context) : SQLiteOpenHelper(
         try {
             val previous = mutableMapOf<String, Previous>()
             val where = arrayOf(show.source)
-            db.rawQuery("SELECT audio,lastMs,touched,description,name,seconds,published FROM episodes WHERE channel=? ORDER BY rowid", where).use { c ->
+            db.rawQuery("SELECT audio,lastMs,touched,description,name,seconds,published,listened FROM episodes WHERE channel=? ORDER BY rowid", where).use { c ->
                 while (c.moveToNext()) {
                     val episode = Podcast.Episode(show.source, show.title, c.getString(4), c.getString(0),
                         c.getInt(5), c.getLong(6), c.getString(3))
-                    previous[episode.audio] = Previous(c.getLong(1), c.getLong(2), episode)
+                    previous[episode.audio] = Previous(c.getLong(1), c.getLong(2), episode, c.getInt(7))
                 }
             }
-            if (previous.isNotEmpty() && !refresh) throw Problem(Problem.DUPLICATE)
-            if (previous.isEmpty() && refresh) throw Problem("Подписка больше не доступна.")
+            val exists = db.rawQuery("SELECT 1 FROM podcasts WHERE url=?", where).use { it.moveToFirst() }
+            if (exists && !refresh) throw Problem(Problem.DUPLICATE)
+            if (!exists && refresh) throw Problem("Подписка больше не доступна.")
             if (show.episodes.isEmpty()) throw Problem(Problem.EMPTY)
             val row = ContentValues().apply { put("name", show.title) }
             if (refresh) {
@@ -112,6 +118,7 @@ class Library(context: Context) : SQLiteOpenHelper(
                 if (old != null) {
                     row.put("lastMs", old.position)
                     row.put("touched", old.touched)
+                    row.put("listened", old.listened)
                 }
                 val description = episode.description.ifEmpty { old?.episode?.description.orEmpty() }
                 row.put("description", description)
@@ -129,6 +136,12 @@ class Library(context: Context) : SQLiteOpenHelper(
             put("touched", System.currentTimeMillis())
         }
         writableDatabase.update("episodes", values, "channel=? AND audio=?", arrayOf(episode.source, episode.audio))
+    }
+
+    fun markListened(episode: Podcast.Episode, value: Boolean): Boolean {
+        val fields = ContentValues().apply { put("listened", if (value) 1 else 0) }
+        return writableDatabase.update("episodes", fields, "channel=? AND audio=?",
+            arrayOf(episode.source, episode.audio)) == 1
     }
 
     fun remove(source: String) {

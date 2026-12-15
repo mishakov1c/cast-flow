@@ -4,6 +4,7 @@ package dev.mishakov.podcastprototype;
 import static dev.mishakov.podcastprototype.Samples.*;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
+import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.media.AudioManager;
@@ -26,6 +27,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.android.controller.ServiceController;
 import org.robolectric.annotation.Config;
 import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.annotation.LooperMode;
@@ -38,6 +40,27 @@ import org.robolectric.shadows.ShadowMediaPlayer;
 public class LaunchTest {
     public static class SampleActivity extends MainActivity {
         final AtomicInteger feedHits = new AtomicInteger(), mediaHits = new AtomicInteger();
+        boolean deferPlayback;
+        Intent pending;
+        ServiceController<EpisodePlaybackService> service;
+        int starts;
+
+        @Override protected boolean requestPlaybackService(Intent intent) {
+            if (deferPlayback) pending = intent;
+            else deliver(intent);
+            return true;
+        }
+
+        void deliver(Intent intent) {
+            if (service == null) service = Robolectric.buildService(EpisodePlaybackService.class).create();
+            service.get().onStartCommand(intent,0,++starts);
+        }
+
+        @Override protected void onDestroy() {
+            if (service != null) service.destroy();
+            super.onDestroy();
+        }
+
         @Override protected Transport createTransport() {
             return new Transport(url -> {
                 if (url.toString().equals(FEED)) {
@@ -134,7 +157,7 @@ public class LaunchTest {
             tap(label(a,"Добавить подкаст"));
             assertNotNull(label(a,Problem.LINK));
             assertTrue(a.library.shows.isEmpty());
-            assertNull(a.player.episode);
+            assertNull(a.getPlayer().episode);
         }
     }
 
@@ -169,26 +192,26 @@ public class LaunchTest {
             assertEquals(1,a.feedHits.get());
             assertEquals(2,a.library.feed.size());
             assertEquals(0,a.mediaHits.get());
-            assertNull(a.player.episode);
+            assertNull(a.getPlayer().episode);
             snapshot(a,"02-episodes");
             tap(tag(a,"Воспроизвести: Звук & город"));
-            waitFor(()->a.player.playing || a.player.error!=null);
-            assertNull(a.player.error);
+            waitFor(()->a.getPlayer().playing || a.getPlayer().error!=null);
+            assertNull(a.getPlayer().error);
             assertEquals(1,a.mediaHits.get());
             tap(tag(a,"Пауза"));
-            assertFalse(a.player.playing);
+            assertFalse(a.getPlayer().playing);
             snapshot(a,"03-mini");
             tap(tag(a,"Открыть плеер: Звук & город"));
             tap(tag(a,"Вперёд на 30 секунд"));
-            assertEquals(30000,a.player.position,1000);
+            assertEquals(30000,a.getPlayer().position,1000);
             tap(tag(a,"Назад на 15 секунд"));
-            assertEquals(15000,a.player.position,1000);
+            assertEquals(15000,a.getPlayer().position,1000);
             SeekBar seek=(SeekBar)tag(a,"Позиция воспроизведения");
-            assertEquals(a.player.position,seek.getProgress());
+            assertEquals(a.getPlayer().position,seek.getProgress());
             assertEquals(600000,seek.getMax());
             snapshot(a,"04-player");
             tap(tag(a,"Воспроизвести"));
-            assertTrue(a.player.playing);
+            assertTrue(a.getPlayer().playing);
             tap(tag(a,"Пауза"));
             tap(tag(a,"Назад"));
             tap(tag(a,"Назад"));
@@ -209,9 +232,30 @@ public class LaunchTest {
             assertNotNull(label(a,"Студия & тест"));
             assertEquals(0,a.feedHits.get());
             assertEquals(0,a.mediaHits.get());
-            assertFalse(a.player.playing);
-            assertEquals(15000,a.player.position,1000);
+            assertFalse(a.getPlayer().playing);
+            assertEquals(15000,a.getPlayer().position,1000);
             snapshot(a,"06-reopened");
+        }
+    }
+
+    @Test public void cancelledStartCannotFetchOrStartFromAStaleServiceIntent() throws Exception {
+        try(ActivityController<SampleActivity> controller = Robolectric.buildActivity(SampleActivity.class).setup()) {
+            SampleActivity a = controller.get();
+            waitFor(()->a.ready);
+            field(a).setText(FEED);
+            tap(label(a,"Добавить подкаст"));
+            waitFor(()->label(a,"Выпуски")!=null);
+            assertNull(a.service);
+            a.deferPlayback = true;
+            tap(tag(a,"Воспроизвести: Звук & город"));
+            assertNotNull(a.pending);
+            assertEquals(0,a.mediaHits.get());
+            tap(tag(a,"Отменить загрузку: Звук & город"));
+            a.deliver(a.pending);
+            shadowOf(Looper.getMainLooper()).idleFor(400,TimeUnit.MILLISECONDS);
+            assertEquals(0,a.mediaHits.get());
+            assertFalse(a.getPlayer().playing);
+            assertFalse(a.getPlayer().loading);
         }
     }
 

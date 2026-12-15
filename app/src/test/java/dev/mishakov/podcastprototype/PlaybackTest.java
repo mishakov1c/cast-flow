@@ -73,6 +73,25 @@ public class PlaybackTest implements Playback.Output, Playback.Focus, Playback.L
         assertEquals(1,starts);
     }
 
+    @Test public void ignoresQueuedEndOfStreamAfterPauseAndDoesNotNotifyTwice() {
+        java.util.List<Podcast.Episode> finished = new java.util.ArrayList<>();
+        Playback current = new Playback(this,this,this,10,value -> kotlin.Unit.INSTANCE,
+            episode -> { finished.add(episode); return false; });
+        current.select(ep,1000);
+        current.toggle();
+        pending.prepared(100_000);
+        pending.tick(6000,100_000);
+        current.pause();
+        pending.finished();
+        assertTrue(finished.isEmpty());
+        assertEquals(6000,saved);
+        current.toggle();
+        pending.finished();
+        pending.finished();
+        assertEquals(java.util.List.of(ep),finished);
+        assertEquals(0,saved);
+    }
+
     @Test public void handlesPlaybackErrorRetryAndLostFocus() {
         playback.select(ep,0);
         playback.toggle();

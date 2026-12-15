@@ -2,10 +2,12 @@
 package dev.mishakov.podcastprototype
 
 import android.app.AlertDialog
+import android.content.ClipData
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.text.InputType
+import android.view.DragEvent
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -24,7 +26,7 @@ import java.time.format.DateTimeFormatter
 import java.util.ArrayDeque
 import java.util.Locale
 
-/** Subscriptions, per-show episodes, combined timeline and foreground player. */
+/** Subscriptions, per-show episodes, combined timeline and shared player. */
 class Screen(private val app: MainActivity, private val shell: LinearLayout, private val d: Design) {
     private companion object {
         const val PAGE = 25
@@ -47,6 +49,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private lateinit var body: LinearLayout
     private var scroll: ScrollView? = null
     private var panel: PlayerPanel? = null
+    private var shownEpisode: Podcast.Episode? = null
+    private data class Drag(val key: String)
     private var limit = PAGE
     private var address: EditText? = null
     private var message: TextView? = null
@@ -86,6 +90,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         show(0)
     }
 
+    fun refreshEpisodes() { show(scroll?.scrollY ?: 0) }
+
     fun show(y: Int) {
         shell.removeAllViews()
         buttons.clear()
@@ -97,7 +103,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val controls = PlayerPanel(app, d)
         panel = controls
         val current = app.channel?.let { app.library.shows[it] }
-        val expanded = app.expanded && app.player.episode != null
+        shownEpisode = app.player.episode
+        val expanded = app.expanded && shownEpisode != null
         when {
             expanded -> header("Сейчас играет", "down")
             app.adding -> header("Новый подкаст", "back")
@@ -127,10 +134,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
         } else {
             when {
-                app.adding || app.library.shows.isEmpty() -> editor()
+                app.adding || app.library.shows.isEmpty() -> {
+                    editor()
+                    if (!app.adding) opmlEntry()
+                }
                 current != null -> {
                     details(current)
-                    episodes(current.episodes, false)
+                    filterEpisodes(current.episodes, false)
                 }
                 app.offlineShelf -> {
                     val stored = app.library.feed.filter { app.downloads.view(it).mode != TransferMode.NONE }
@@ -139,10 +149,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                         d.line(body, d.title("Пока нет загрузок", 22, d.text, 2))
                         d.gap(body, 8)
                         d.line(body, d.label("Откройте меню выпуска и нажмите «Скачать», чтобы слушать без интернета.", 16, d.muted))
-                    } else episodes(stored, true)
+                    } else episodes(app.orderedDownloads(stored), true, true)
                 }
-                app.timeline -> episodes(app.library.feed, true)
-                else -> app.library.shows.values.forEach(::subscription)
+                app.timeline -> filterEpisodes(app.library.feed, true)
+                else -> {
+                    opmlEntry()
+                    app.library.shows.values.forEach(::subscription)
+                }
             }
             if (!app.adding) {
                 controls.small(shell)
@@ -267,7 +280,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val names = d.add(row, d.box(false), 0, AUTO, 1f)
         d.line(names, d.title(show.title, 18, d.text, 2))
         d.gap(names, 5)
-        d.line(names, d.label(count(show.episodes.size), 14, d.muted))
+        d.line(names, d.label(if (show.episodes.isEmpty()) "Обновите, чтобы загрузить выпуски"
+            else count(show.episodes.size), 14, d.muted))
         d.add(row, d.symbol("right", d.muted), 24, 24)
         d.gap(body, 12)
     }
@@ -279,19 +293,49 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val names = d.add(hero, d.box(false), 0, AUTO, 1f)
         d.line(names, d.title(show.title, 21, d.text, 4))
         d.gap(names, 7)
-        d.line(names, d.label(count(show.episodes.size), 14, d.muted))
+        d.line(names, d.label(if (show.episodes.isEmpty()) "Обновите, чтобы загрузить выпуски"
+            else count(show.episodes.size), 14, d.muted))
         d.gap(body, 21)
         message = note()
         d.line(body, d.title("Выпуски", 19, d.text, 2))
         d.gap(body, 13)
     }
 
-    private fun episodes(items: List<Podcast.Episode>, showPodcast: Boolean) {
+    private fun opmlEntry() {
+        val entry = d.line(body, d.label("Импорт и экспорт OPML", 15, d.accent, true))
+        entry.gravity = Gravity.CENTER_VERTICAL
+        d.pad(entry, 14, 3)
+        d.tap(entry, d.tint, 13, null, app::showOpml)
+        d.gap(body, 10)
+    }
+
+    private fun filterEpisodes(items: List<Podcast.Episode>, showPodcast: Boolean) {
+        val row = d.line(body, d.box(true))
+        for ((label, onlyNew) in listOf("Все" to false, "Новые" to true)) {
+            val selected = app.newOnly == onlyNew
+            val option = d.add(row, d.label(label, 15, if (selected) d.accent else d.text, selected), 0, 48, 1f)
+            option.gravity = Gravity.CENTER
+            option.isSelected = selected
+            d.tap(option, if (selected) d.tint else Color.TRANSPARENT, 12, label) {
+                app.chooseNewOnly(onlyNew)
+            }
+        }
+        d.gap(body, 10)
+        val filtered = if (app.newOnly) items.filterNot(app.library::listenedTo) else items
+        if (filtered.isEmpty()) {
+            d.line(body, d.label(if (items.isNotEmpty()) "Нет новых выпусков."
+                else "Пока нет выпусков. Обновите подписку, когда будет интернет.", 15, d.muted))
+        }
+        episodes(filtered, showPodcast)
+    }
+
+    private fun episodes(items: List<Podcast.Episode>, showPodcast: Boolean, downloaded: Boolean = false) {
+        val movable = if (downloaded) app.audio.readyDownloads(items).mapTo(hashSetOf(), ::episodeKey) else emptySet()
         val end = minOf(limit, items.size)
         for (i in 0 until end) {
             val ep = items[i]
             val row = d.line(body, d.box(true))
-            d.tap(row, d.card, 19, null) { app.play(ep) }
+            d.tap(row, d.card, 19, null) { app.play(ep, downloaded) }
             row.setPadding(d.dp(15), d.dp(14), d.dp(11), d.dp(14))
             val labels = d.add(row, d.box(false), 0, AUTO, 1f)
             if (showPodcast) {
@@ -307,23 +351,49 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 d.gap(labels, 7)
                 d.line(labels, d.label(meta, 13, d.muted))
             }
+            if (app.library.listenedTo(ep)) {
+                d.gap(labels, 4)
+                d.line(labels, d.label("Прослушано", 13, d.muted))
+            }
             val status = d.line(labels, d.label("", 13, d.muted))
             status.setPadding(0, d.dp(5), 0, 0)
             transfers[episodeKey(ep)] = ep to status
             renderTransfer(ep, status)
             d.gap(row, 6)
             buttons[ep] = d.add(row, d.action("play", "Воспроизвести: " + ep.title, d.accent, d.tint) {
-                app.play(ep)
+                app.play(ep, downloaded)
             }, 48, 48)
             d.add(row, d.action("more", "Действия выпуска: " + ep.title, d.text, Color.TRANSPARENT) {
                 app.episodeActions(ep)
             }, 48, 48)
+            if (movable.size > 1 && episodeKey(ep) in movable) dragHandle(row, ep)
             d.gap(body, 10)
         }
         if (end < items.size) d.line(body, d.cta("Ещё выпуски") {
             limit += PAGE
             show(scroll?.scrollY ?: 0)
         })
+    }
+
+    private fun dragHandle(row: LinearLayout, episode: Podcast.Episode) {
+        val key = episodeKey(episode)
+        val handle = d.add(row, d.action("reorder", "Порядок загрузки: " + episode.title, d.accent, Color.TRANSPARENT) {
+            app.chooseDownloadPosition(episode)
+        }, 48, 48)
+        handle.setOnLongClickListener {
+            handle.startDragAndDrop(ClipData.newPlainText("castflow-download-order", ""),
+                View.DragShadowBuilder(row), Drag(key), 0)
+        }
+        row.setOnDragListener { _, event ->
+            val source = event.localState as? Drag ?: return@setOnDragListener false
+            if (source.key == key) return@setOnDragListener false
+            when (event.action) {
+                DragEvent.ACTION_DRAG_ENTERED -> row.alpha = 0.72f
+                DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> row.alpha = 1f
+                DragEvent.ACTION_DROP -> app.reorderDownloads(source.key, key)
+            }
+            true
+        }
     }
 
     private fun navigation() {
@@ -377,12 +447,16 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun bindPlayer(structural: Boolean) {
+        if (structural && app.expanded && shownEpisode !== app.player.episode) {
+            refreshEpisodes()
+            return
+        }
         panel?.bind(structural)
         if (!structural) return
         for ((episode, button) in buttons) {
             val selected = episode.same(app.player.episode)
-            val name = if (selected) PlayerPanel.action(app.player) else "Воспроизвести"
-            button.set(if (selected) PlayerPanel.glyph(app.player) else "play", name + ": " + episode.title)
+            val name = if (selected) PlayerPanel.action(app.player, app.playbackPending) else "Воспроизвести"
+            button.set(if (selected) PlayerPanel.glyph(app.player, app.playbackPending) else "play", name + ": " + episode.title)
         }
     }
 }
