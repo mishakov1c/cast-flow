@@ -70,7 +70,7 @@ verify_fixture_activity() {
     adb shell input keyevent KEYCODE_WAKEUP
     adb shell wm dismiss-keyguard
     adb shell am instrument -w \
-        -e class dev.mishakov.podcastprototype.UpgradeLaunchProbe \
+        -e class dev.mishakov.podcastprototype.UpgradeLaunchProbe#opensTheSeededSubscription \
         -e upgradeFixture true \
         "$package.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/upgrade-ui.txt"
     cat "$proof/upgrade-ui.txt"
@@ -105,7 +105,31 @@ with sqlite3.connect(p.as_uri() + '?mode=ro', uri=True) as db:
     ]
 print('PASS version 1 -> 2 kept subscription, episode, position and touched time after signed APK upgrade.')
 PY
-# The new beta must not replace the user's previous signed debug installation.
+beta="dev.mishakov.awesomecast"
+unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
+sign_fixture "$unsigned" "$proof/disposable-beta.apk"
+test "$(cert "$proof/disposable-beta.apk")" = "$(cert "$proof/current-fixture.apk")"
+adb install --no-incremental "$proof/disposable-beta.apk"
+open_beta() {
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard
+    adb shell am start -W -n "$beta/dev.mishakov.podcastprototype.MainActivity" | tee "$proof/beta-launch.txt"
+    grep -F 'Status: ok' "$proof/beta-launch.txt"
+    grep -F "$beta/dev.mishakov.podcastprototype.MainActivity" "$proof/beta-launch.txt"
+}
+open_beta
+# Android instrumentation reads the actual active beta window. Global idle
+# detection from the legacy uiautomator CLI is not needed.
+adb shell am instrument -w \
+    -e class dev.mishakov.podcastprototype.UpgradeLaunchProbe#opensTheSeparateBetaWithoutThePrototypeSubscription \
+    -e upgradeFixture true \
+    "$package.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/beta-ui.txt"
+cat "$proof/beta-ui.txt"
+grep -F 'OK (1 test)' "$proof/beta-ui.txt"
+echo 'PASS separate beta displays a new private profile.'
+
+# Also prove the previously accepted original signature and package can stay
+# installed. Restore a synthetic v1 profile in that exact original.
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null
 adb install --no-incremental "$previous"
@@ -113,27 +137,9 @@ adb shell run-as "$package" mkdir -p no_backup
 adb shell -T "run-as $package sh -c 'cat > no_backup/subscriptions.db'" < "$proof/fixture.db"
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/original-before-beta.db"
 cmp "$proof/fixture.db" "$proof/original-before-beta.db"
-beta="dev.mishakov.awesomecast"
-unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
-sign_fixture "$unsigned" "$proof/disposable-beta.apk"
-test "$(cert "$proof/disposable-beta.apk")" = "$(cert "$proof/current-fixture.apk")"
-adb install --no-incremental "$proof/disposable-beta.apk"
 adb shell pm path "$package"
 adb shell pm path "$beta"
-adb shell input keyevent KEYCODE_WAKEUP
-adb shell wm dismiss-keyguard
-adb shell am start -W -n "$beta/dev.mishakov.podcastprototype.MainActivity"
-for n in $(seq 1 10); do
-    adb shell rm -f /sdcard/awesomecast-fixture.xml
-    if timeout 12s adb shell uiautomator dump --compressed /sdcard/awesomecast-fixture.xml > "$proof/beta-ui.log" 2>&1 &&
-        adb shell cat /sdcard/awesomecast-fixture.xml | grep -F 'Ссылка на RSS' >/dev/null; then
-        echo 'PASS separate beta launches with a new private profile.'
-        launched=1
-        break
-    fi
-    sleep 1
-done
-test "${launched:-0}" = 1
+open_beta
 # Compare before the prototype opens SQLite itself. A normal first open can
 # change SQLite's header/journal mode without changing any user rows.
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/original-after-beta.db"
@@ -155,6 +161,5 @@ with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) 
     ]
 PYDB
 echo 'PASS the original signed prototype and its private DB are unchanged by the separate beta.'
-adb shell rm -f /sdcard/awesomecast-fixture.xml
 adb uninstall "$beta" >/dev/null
 adb uninstall "$package" >/dev/null
