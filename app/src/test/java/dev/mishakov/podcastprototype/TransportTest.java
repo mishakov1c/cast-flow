@@ -5,6 +5,7 @@ import static dev.mishakov.podcastprototype.Samples.*;
 import static org.junit.Assert.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Arrays;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
