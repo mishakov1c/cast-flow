@@ -60,7 +60,8 @@ jobs:
           emulator-boot-timeout: 360
           disable-animations: true
           script: |
-            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe :app:connectedDebugAndroidTest :app:assembleRelease
+            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe :app:connectedDebugAndroidTest :app:assembleRelease
+            gradle --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
             bash tools/ci_verify_beta_upgrade.sh
 
       - name: Require device cases and verify both APK identities
@@ -142,7 +143,9 @@ jobs:
         with:
           name: AwesomeCast-device-checks
           retention-days: 14
-          path: app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+          path: |
+            app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+            ${{ runner.temp }}/upgrade-proof/*-diagnostics.txt
           if-no-files-found: warn
 
       - name: Pass pinned APK inputs to the combined gate (do not distribute)

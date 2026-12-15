@@ -117,15 +117,22 @@ open_beta() {
     grep -F 'Status: ok' "$proof/beta-launch.txt"
     grep -F "$beta/dev.mishakov.podcastprototype.MainActivity" "$proof/beta-launch.txt"
 }
-open_beta
-# Android instrumentation reads the actual active beta window. Global idle
-# detection from the legacy uiautomator CLI is not needed.
-adb shell am instrument -w \
-    -e class dev.mishakov.podcastprototype.UpgradeLaunchProbe#opensTheSeparateBetaWithoutThePrototypeSubscription \
+# The probe targets the actual non-debuggable beta, signed with the same
+# disposable certificate solely in this compatibility fixture.
+sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
+adb install --no-incremental -t "$proof/beta-probe.apk"
+if ! timeout 75s adb shell am instrument -w \
+    -e class dev.mishakov.podcastprototype.BetaLaunchProbe \
     -e upgradeFixture true \
-    "$package.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/beta-ui.txt"
+    "$beta.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/beta-ui.txt" ||
+    ! grep -F 'OK (1 test)' "$proof/beta-ui.txt"; then
+    cat "$proof/beta-ui.txt"
+    adb logcat -d -b crash > "$proof/beta-crash-diagnostics.txt" 2>&1 || true
+    adb shell dumpsys activity activities > "$proof/beta-activity-diagnostics.txt" 2>&1 || true
+    exit 1
+fi
 cat "$proof/beta-ui.txt"
-grep -F 'OK (1 test)' "$proof/beta-ui.txt"
+adb uninstall "$beta.test" >/dev/null
 echo 'PASS separate beta displays a new private profile.'
 
 # Also prove the previously accepted original signature and package can stay

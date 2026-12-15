@@ -1,12 +1,18 @@
 plugins { id 'com.android.application' }
 
+// Assemble just a probe APK targeting the release package on the disposable CI runner.
+def isBetaProbe = providers.gradleProperty('ciBetaProbe').getOrElse('false') == 'true'
+if (isBetaProbe) {
+    layout.buildDirectory.set(layout.projectDirectory.dir('build-ci-beta-probe'))
+}
+
 android {
     // AGP 9.2 supplies built-in Kotlin and follows the Java 17 target.
     namespace = "dev.mishakov.podcastprototype"
     compileSdk = 37
     buildToolsVersion = '36.0.0'
     defaultConfig {
-        applicationId = "dev.mishakov.podcastprototype"
+        applicationId = isBetaProbe ? "dev.mishakov.awesomecast" : "dev.mishakov.podcastprototype"
         minSdk = 26
         targetSdk = 36
         versionCode = 3

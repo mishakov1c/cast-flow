@@ -3,11 +3,9 @@ package dev.mishakov.podcastprototype
 
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -50,53 +48,6 @@ class UpgradeLaunchProbe {
             fail("The installed APK did not render the synthetic subscription: " + observed.joinToString().take(500))
         } finally {
             probe.runOnMainSync { activity.finish() }
-        }
-    }
-
-    @Test fun opensTheSeparateBetaWithoutThePrototypeSubscription() {
-        val probe = InstrumentationRegistry.getInstrumentation()
-        assertTrue("Use the explicitly seeded CI probe", InstrumentationRegistry.getArguments()
-            .getString("upgradeFixture") == "true")
-        val deadline = SystemClock.elapsedRealtime() + 30_000
-        val beta = "dev.mishakov.awesomecast"
-        var observed = "<no active window>"
-        val automation = probe.uiAutomation
-        val launch = automation.executeShellCommand(
-            "am start -W -n $beta/dev.mishakov.podcastprototype.MainActivity"
-        )
-        val started = ParcelFileDescriptor.AutoCloseInputStream(launch).use { it.bufferedReader().readText() }
-        assertTrue("Android did not start the separate beta", "Status: ok" in started)
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val root = automation.rootInActiveWindow
-            if (root != null) {
-                try {
-                    observed = root.packageName?.toString().orEmpty()
-                    if (observed == beta) {
-                        val labels = mutableListOf<String>()
-                        collect(root, labels, 0)
-                        observed += ": " + labels.take(12).joinToString()
-                        if ("Ссылка на RSS" in labels) {
-                            assertTrue("Prototype subscription leaked into the beta profile", "CI Migration" !in labels)
-                            return
-                        }
-                    }
-                } finally {
-                    @Suppress("DEPRECATION")
-                    root.recycle()
-                }
-            }
-            SystemClock.sleep(150)
-        }
-        fail("The separate beta did not show the empty library: " + observed.take(500))
-    }
-
-    @Suppress("DEPRECATION")
-    private fun collect(node: AccessibilityNodeInfo, labels: MutableList<String>, depth: Int) {
-        if (depth > 16 || labels.size > 96) return
-        node.text?.toString()?.let(labels::add)
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            try { collect(child, labels, depth + 1) } finally { child.recycle() }
         }
     }
 }
