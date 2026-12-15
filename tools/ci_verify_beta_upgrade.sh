@@ -23,13 +23,27 @@ if [ "$old_cert" != "$new_cert" ]; then
     incompatible="$(adb install -r "$candidate" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
     echo "Different signers correctly blocked installing on top of the accepted APK."
-    adb uninstall "$package" > /dev/null
-    # Use the current workflow's disposable debug certificate for the migration fixture only.
-    "$signer" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey \
-        --ks-pass pass:android --key-pass pass:android --out "$proof/prior-fixture.apk" "$previous"
-    test "$(cert "$proof/prior-fixture.apk")" = "$new_cert"
-    adb install "$proof/prior-fixture.apk"
 fi
+adb uninstall "$package" > /dev/null
+
+# Same-signer migration on the AVD uses a dedicated, disposable key. Android
+# Studio/Gradle can use any path for its own debug key; never assume that path.
+umask 077
+key_dir="$(mktemp -d "$RUNNER_TEMP/awesomecast-ci-sign.XXXXXX")"
+trap 'rm -rf "$key_dir"' EXIT
+export AC_TEST_KEY_PASSWORD
+AC_TEST_KEY_PASSWORD="$(openssl rand -hex 24)"
+keytool -genkeypair -storetype PKCS12 -keystore "$key_dir/test.p12" \
+    -alias upgrade-fixture -keyalg RSA -keysize 2048 -validity 2 \
+    -dname 'CN=AwesomeCast disposable CI' -storepass:env AC_TEST_KEY_PASSWORD
+sign_fixture() {
+    "$signer" sign --ks "$key_dir/test.p12" --ks-key-alias upgrade-fixture \
+        --ks-pass env:AC_TEST_KEY_PASSWORD --out "$2" "$1"
+}
+sign_fixture "$previous" "$proof/prior-fixture.apk"
+sign_fixture "$candidate" "$proof/current-fixture.apk"
+test "$(cert "$proof/prior-fixture.apk")" = "$(cert "$proof/current-fixture.apk")"
+adb install "$proof/prior-fixture.apk"
 python3 - "$proof/fixture.db" <<'PY'
 import sqlite3
 import sys
@@ -62,7 +76,7 @@ assert_ui() {
 }
 adb shell dumpsys package "$package" | grep -F 'versionName=0.1.1-kotlin-test'
 assert_ui
-adb install -r "$candidate"
+adb install -r "$proof/current-fixture.apk"
 adb shell dumpsys package "$package" | grep -F 'versionName=0.2.0-beta.1'
 assert_ui
 adb shell am force-stop "$package"
@@ -92,9 +106,8 @@ adb shell am force-stop "$package"
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/original-before-beta.db"
 beta="dev.mishakov.awesomecast"
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
-"$signer" sign --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey \
-    --ks-pass pass:android --key-pass pass:android --out "$proof/disposable-beta.apk" "$unsigned"
-test "$(cert "$proof/disposable-beta.apk")" = "$new_cert"
+sign_fixture "$unsigned" "$proof/disposable-beta.apk"
+test "$(cert "$proof/disposable-beta.apk")" = "$(cert "$proof/current-fixture.apk")"
 adb install "$proof/disposable-beta.apk"
 adb shell pm path "$package"
 adb shell pm path "$beta"
