@@ -1,4 +1,4 @@
-name: AwesomeCast Android checks
+name: Castflow Android checks
 
 on:
   push:
@@ -37,15 +37,18 @@ jobs:
       - name: Give this disposable runner access to KVM
         run: sudo chown "$USER" /dev/kvm
 
-      - name: Download the exact previously accepted Kotlin prototype for the migration proof
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          github-token: ${{ github.token }}
-          run-id: 49519039342
-          name: AwesomeCast-test-APK
-          path: ${{ runner.temp }}/accepted
+      - name: Fetch the signed historical fixture from this private repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'mishakov1c/cast-flow'
+          mkdir -p "$RUNNER_TEMP/accepted-beta"
+          gh release download v0.2.0-beta.1 --repo "$GITHUB_REPOSITORY" \
+            --pattern 'AwesomeCast-0.2.0-beta.1.apk' --dir "$RUNNER_TEMP/accepted-beta"
+          echo "b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173  $RUNNER_TEMP/accepted-beta/AwesomeCast-0.2.0-beta.1.apk" | sha256sum -c
 
-      - name: Verify streaming, explicit offline playback, database upgrade and separate beta install
+      - name: Verify playback, historical SQLite, installed beta.1 upgrade and separate debug/production identities
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
@@ -60,7 +63,7 @@ jobs:
           emulator-boot-timeout: 360
           disable-animations: true
           script: |
-            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe :app:connectedDebugAndroidTest :app:assembleRelease
+            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe,dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe :app:connectedDebugAndroidTest :app:assembleRelease
             gradle --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
             bash tools/ci_verify_beta_upgrade.sh
 
@@ -81,13 +84,14 @@ jobs:
           PY
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/verified"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/AwesomeCast-0.2.0-beta.1-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.2.0-dev.castflow.1-debug.apk"
           cd "$RUNNER_TEMP/verified"
-          apk=AwesomeCast-0.2.0-beta.1-debug.apk
+          apk=Castflow-0.2.0-dev.castflow.1-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='3' versionName='0.2.0-beta.1'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='4' versionName='0.2.0-dev.castflow.1'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
+          grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/badging.txt"
           # Read the two manifest integers by value. The human-readable
           # badging format differs between Android build-tools versions.
           sed -n '/[sS]dkVersion/p' "$RUNNER_TEMP/badging.txt"
@@ -101,18 +105,19 @@ jobs:
           wc -c "$apk"
           sha256sum "$apk" | tee SHA256SUMS.txt
 
-      - name: Prepare and verify the unsigned beta input
+      - name: Prepare and verify unsigned development input
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/unsigned"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/AwesomeCast-0.2.0-beta.1-unsigned.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.2.0-dev.castflow.1-unsigned.apk"
           cd "$RUNNER_TEMP/unsigned"
-          apk=AwesomeCast-0.2.0-beta.1-unsigned.apk
+          apk=Castflow-0.2.0-dev.castflow.1-unsigned.apk
           if "$tools/apksigner" verify "$apk"; then exit 1; fi
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/beta-badging.txt"
-          grep -F "package: name='dev.mishakov.awesomecast' versionCode='3' versionName='0.2.0-beta.1'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "package: name='dev.mishakov.awesomecast' versionCode='4' versionName='0.2.0-dev.castflow.1'" "$RUNNER_TEMP/beta-badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/beta-badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/beta-badging.txt"; then exit 1; fi
           analyzer="$(command -v apkanalyzer || echo "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer")"
           test "$("$analyzer" manifest min-sdk "$apk" | tail -n 1)" = 26
@@ -141,7 +146,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AwesomeCast-device-checks
+          name: Castflow-device-checks
           retention-days: 14
           path: |
             app/build/outputs/androidTest-results/connected/**/TEST-*.xml
@@ -151,7 +156,7 @@ jobs:
       - name: Pass pinned APK inputs to the combined gate (do not distribute)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AwesomeCast-native-verified-input
+          name: Castflow-native-verified-input
           retention-days: 2
           if-no-files-found: error
           path: |
@@ -207,7 +212,7 @@ jobs:
           root = pathlib.Path('app/build')
           required = {'TransportTest': 5, 'RssTest': 7, 'LaunchTest': 5, 'PlaybackTest': 3,
                       'LibraryTest': 1, 'PrototypeCompatibilityTest': 4, 'EpisodeDescriptionTest': 4,
-                      'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2}
+                      'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2, 'CastflowScreenshotsTest': 2}
           passed = {}
           for result in sorted((root / 'test-results/testDebugUnitTest').rglob('TEST-*.xml')):
               report = xml.parse(result).getroot()
@@ -224,7 +229,8 @@ jobs:
           print(f'Lint: {len(errors)} errors, {len(problems)-len(errors)} other findings')
           assert not errors
           shots = list(pathlib.Path(os.environ['RUNNER_TEMP'], 'screens').glob('*.png'))
-          assert len(shots) == 6 and all(s.stat().st_size > 0 for s in shots)
+          assert len(shots) == 8 and all(s.stat().st_size > 0 for s in shots)
+          assert {'07-downloads-tall.png', '08-player-tall.png'} <= {s.name for s in shots}
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY
 
@@ -232,7 +238,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AwesomeCast-checks
+          name: Castflow-checks
           retention-days: 14
           if-no-files-found: warn
           path: |
@@ -249,26 +255,26 @@ jobs:
       - name: Retrieve this run's native outputs after both gates passed
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: AwesomeCast-native-verified-input
+          name: Castflow-native-verified-input
           path: ${{ runner.temp }}/combined-inputs
 
-      - name: Check and prepare the final private test and unsigned beta artifacts
+      - name: Verify both private development artifacts
         run: |
           set -euo pipefail
           for kind in verified unsigned; do
             (cd "$RUNNER_TEMP/combined-inputs/$kind"; sha256sum --check SHA256SUMS.txt)
           done
-          test -f "$RUNNER_TEMP/combined-inputs/verified/AwesomeCast-0.2.0-beta.1-debug.apk"
-          test -f "$RUNNER_TEMP/combined-inputs/unsigned/AwesomeCast-0.2.0-beta.1-unsigned.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.2.0-dev.castflow.1-debug.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.2.0-dev.castflow.1-unsigned.apk"
           cp -r "$RUNNER_TEMP/combined-inputs/verified" "$RUNNER_TEMP/verified"
           cp -r "$RUNNER_TEMP/combined-inputs/unsigned" "$RUNNER_TEMP/unsigned"
-          wc -c "$RUNNER_TEMP/unsigned/AwesomeCast-0.2.0-beta.1-unsigned.apk"
+          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.2.0-dev.castflow.1-unsigned.apk"
           cat "$RUNNER_TEMP/unsigned/SHA256SUMS.txt"
 
-      - name: Save the unsigned private beta input
+      - name: Save the unsigned development input (not to distribute)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AwesomeCast-unsigned-beta
+          name: Castflow-unsigned-dev
           path: ${{ runner.temp }}/unsigned/
           if-no-files-found: error
           retention-days: 14
@@ -276,7 +282,7 @@ jobs:
       - name: Save verified debug APK, never signing keys
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: AwesomeCast-test-APK
+          name: Castflow-test-APK
           path: ${{ runner.temp }}/verified/
           if-no-files-found: error
           retention-days: 14
