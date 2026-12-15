@@ -134,10 +134,26 @@ for n in $(seq 1 10); do
     sleep 1
 done
 test "${launched:-0}" = 1
-open_original
-adb shell am force-stop "$package"
+# Compare before the prototype opens SQLite itself. A normal first open can
+# change SQLite's header/journal mode without changing any user rows.
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/original-after-beta.db"
 cmp "$proof/original-before-beta.db" "$proof/original-after-beta.db"
+open_original
+adb shell am force-stop "$package"
+adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/reopened-original.db"
+python3 - "$proof/reopened-original.db" <<'PYDB'
+import pathlib
+import sqlite3
+import sys
+
+with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
+    assert db.execute('PRAGMA user_version').fetchone() == (1,)
+    assert db.execute('PRAGMA quick_check').fetchone() == ('ok',)
+    assert db.execute('SELECT name FROM podcasts').fetchall() == [('CI Migration',)]
+    assert db.execute('SELECT name,lastMs,touched FROM episodes').fetchall() == [
+        ('CI PCM',8765,1700000001000)
+    ]
+PYDB
 echo 'PASS the original signed prototype and its private DB are unchanged by the separate beta.'
 adb shell rm -f /sdcard/awesomecast-fixture.xml
 adb uninstall "$beta" >/dev/null
