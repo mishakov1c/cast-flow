@@ -19,11 +19,13 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.sin
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -234,8 +236,14 @@ class DevicePlaybackTest {
                     app.ready && episode.same(app.player.episode) && app.player.speedTenths == 25 &&
                         app.player.position == 1700 && !app.player.playing
                 }
+                scenario.onActivity { it.player.toggle() }
+                await("The resumed local MediaPlayer could not play at the stored 2.5× speed") {
+                    it.player.error == null && it.player.playing && it.player.position > 2000
+                }
                 assertEquals(1, copies.get())
                 scenario.onActivity { app ->
+                    app.player.pause()
+                    app.player.seek(1700L)
                     downloads.delete(episode)
                     assertNull(downloads.offline(episode))
                     assertEquals(1700, app.library.position(episode))
