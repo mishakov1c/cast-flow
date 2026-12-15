@@ -38,7 +38,7 @@ import org.robolectric.shadows.ShadowMediaPlayer;
 public class LaunchTest {
     public static class SampleActivity extends MainActivity {
         final AtomicInteger feedHits = new AtomicInteger(), mediaHits = new AtomicInteger();
-        @Override Transport createTransport() {
+        @Override protected Transport createTransport() {
             return new Transport(url -> {
                 if (url.toString().equals(FEED)) {
                     feedHits.incrementAndGet();

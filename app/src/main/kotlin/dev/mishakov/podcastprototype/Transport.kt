@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.mishakov.podcastprototype
+
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketTimeoutException
+import java.net.URI
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
+
+/** Only explicit feed reads and the selected episode use the network. */
+class Transport(private val connector: Connector = Connector { openPublic(it) }) {
+    fun interface Connector {
+        @Throws(IOException::class)
+        fun connect(url: URL): HttpURLConnection
+    }
+
+    private companion object {
+        const val RANGE_BYTES = 1_048_576L
+        val redirects = setOf(301, 302, 303, 307, 308)
+        val interval = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
+        val binaryTypes = setOf("application/octet-stream", "binary/octet-stream", "application/ogg", "video/mp4")
+
+        fun openPublic(url: URL): HttpURLConnection {
+            // System proxy connections resolve the target on the proxy. For a
+            // direct connection, do not accept hosts in private networks.
+            val proxy = ProxySelector.getDefault()?.select(URI.create(url.toString()))?.firstOrNull()
+            if (proxy == null || proxy.type() == Proxy.Type.DIRECT) {
+                for (ip in InetAddress.getAllByName(url.host)) {
+                    val addr = ip.address
+                    if (ip.isLoopbackAddress || ip.isSiteLocalAddress || ip.isLinkLocalAddress ||
+                        ip.isAnyLocalAddress || ip.isMulticastAddress ||
+                        (addr.size == 16 && (addr[0].toInt() and 0xfe) == 0xfc)
+                    ) throw Problem(Problem.LINK)
+                }
+            }
+            return url.openConnection() as HttpURLConnection
+        }
+
+        fun timeLeft(end: Long) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+            if (System.nanoTime() - end >= 0) throw SocketTimeoutException()
+        }
+
+        fun response(status: Int, media: Boolean) = Problem(when (status) {
+            401, 403 -> "Сервер закрыл доступ. Проверьте, что ссылка открыта для прослушивания."
+            404, 410 -> if (media) "Выпуск больше не доступен." else "Лента не найдена. Проверьте ссылку."
+            429 -> "Сервер просит подождать. Повторите позже."
+            else -> "Сервер вернул ошибку. Попробуйте позже."
+        })
+    }
+
+    @Throws(IOException::class)
+    fun feed(value: String): Podcast {
+        val source = Link.https(value)
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(35)
+        val conn = open(source, -1L, end)
+        try {
+            val status = conn.responseCode
+            if (status != 200) throw response(status, false)
+            if (conn.contentLengthLong > Rss.MAX_BYTES) throw Problem(Problem.LIMIT)
+            if (conn.contentType?.startsWith("text/html", true) == true) throw Problem(Problem.FORMAT)
+            return conn.inputStream.use { raw ->
+                val decoded = if ("gzip".equals(conn.contentEncoding, true)) GZIPInputStream(raw) else raw
+                decoded.use { input ->
+                    val bytes = ByteArrayOutputStream()
+                    val buffer = ByteArray(16_384)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        timeLeft(end)
+                        if (n > Rss.MAX_BYTES - bytes.size()) throw Problem(Problem.LIMIT)
+                        bytes.write(buffer, 0, n)
+                    }
+                    Rss.parse(source, bytes.toByteArray())
+                }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun open(value: String, offset: Long, deadline: Long): HttpURLConnection {
+        var next = Link.https(value)
+        repeat(6) {
+            timeLeft(deadline)
+            val conn = connector.connect(URI.create(next).toURL())
+            var keep = false
+            try {
+                conn.instanceFollowRedirects = false
+                conn.useCaches = false
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 25_000
+                conn.setRequestProperty("User-Agent", "Podcasts-RSS-Prototype/0.1")
+                if (offset >= 0) {
+                    conn.setRequestProperty("Accept-Encoding", "identity")
+                    conn.setRequestProperty("Accept", "audio/*, application/octet-stream;q=0.8, */*;q=0.1")
+                    conn.setRequestProperty("Range", "bytes=$offset-" + (offset + RANGE_BYTES - 1))
+                } else {
+                    conn.setRequestProperty("Accept", "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1")
+                    conn.setRequestProperty("Accept-Encoding", "gzip")
+                }
+                if (conn.responseCode !in redirects) {
+                    keep = true
+                    return conn
+                }
+                next = Link.redirected(next, conn.getHeaderField("Location"))
+            } finally {
+                if (!keep) conn.disconnect()
+            }
+        }
+        throw Problem("Слишком много перенаправлений. Проверьте ссылку.")
+    }
+
+    @Throws(IOException::class)
+    fun audio(source: String): Audio {
+        val audio = Audio(Link.https(source))
+        try {
+            audio.begin(0)
+            return audio
+        } catch (e: Exception) {
+            audio.close()
+            throw e
+        }
+    }
+
+    /** Seekable source with one memory block. The decoder never receives a URL. */
+    inner class Audio internal constructor(private val url: String) : Closeable {
+        private var conn: HttpURLConnection? = null
+        private var stream: InputStream? = null
+        private var cursor = 0L
+        private var partEnd = -1L
+        @Volatile private var length = -1L
+        private var closed = false
+        private val block = ByteArray(65_536)
+        private var blockStart = 0L
+        private var blockSize = 0
+
+        fun size() = length
+
+        internal fun begin(at: Long) {
+            finish()
+            if (closed || at < 0 || at > Long.MAX_VALUE - RANGE_BYTES) throw IOException()
+            val current = open(url, at, System.nanoTime() + TimeUnit.SECONDS.toNanos(30))
+            conn = current
+            val status = current.responseCode
+            if (status != 200 && status != 206) throw response(status, true)
+            current.contentType?.let {
+                val type = it.lowercase(Locale.ROOT).substringBefore(';').trim()
+                if (type !in binaryTypes && !Link.playable(type, url)) throw Problem(Problem.AUDIO)
+            }
+            val total: Long
+            if (status == 206) {
+                val range = current.getHeaderField("Content-Range").orEmpty().trim()
+                val (start, end, size) = interval.matchEntire(range)?.destructured ?: throw IOException()
+                if (start.toLongOrNull() != at) throw IOException()
+                val last = end.toLongOrNull() ?: throw IOException()
+                total = if (size == "*") -1L else size.toLongOrNull() ?: throw IOException()
+                if (last < at || last == Long.MAX_VALUE || (total >= 0 && last >= total)) throw IOException()
+                partEnd = last + 1
+            } else {
+                total = current.contentLengthLong
+                partEnd = total
+            }
+            if (total == 0L || (total >= 0 && length >= 0 && total != length)) throw IOException()
+            if (total >= 0) length = total
+            val input = current.inputStream
+            stream = input
+            cursor = if (status == 206) at else 0L
+            // Do not download an entire large episode to emulate a seek.
+            if (cursor < at && at > 4L * 1024 * 1024) throw Problem("Сервер не поддерживает перемотку этого выпуска.")
+            while (cursor < at) {
+                val n = input.read(block, 0, minOf(block.size.toLong(), at - cursor).toInt())
+                if (n <= 0) throw IOException()
+                cursor += n
+            }
+        }
+
+        @Synchronized
+        @Throws(IOException::class)
+        fun readAt(at: Long, output: ByteArray, offset: Int, count: Int): Int {
+            if (count < 0 || at < 0 || offset < 0 || count > output.size - offset) throw IOException()
+            if (count == 0) return 0
+            if (closed || (length >= 0 && at >= length)) return -1
+            if (at < blockStart || at >= blockStart + blockSize) {
+                blockSize = 0
+                if (at != cursor || (partEnd >= 0 && cursor >= partEnd)) begin(at)
+                val capacity = if (partEnd < 0) block.size else minOf(block.size.toLong(), partEnd - cursor).toInt()
+                val n = (stream ?: throw IOException()).read(block, 0, capacity)
+                if (n < 0) {
+                    if (partEnd >= 0 && cursor < partEnd) throw IOException()
+                    if (length < 0) length = cursor
+                    return -1
+                }
+                if (n == 0) throw IOException()
+                blockStart = cursor
+                blockSize = n
+                cursor += n
+            }
+            val start = (at - blockStart).toInt()
+            val n = minOf(count, blockSize - start)
+            block.copyInto(output, offset, start, start + n)
+            return n
+        }
+
+        private fun finish() {
+            conn?.disconnect()
+            try {
+                stream?.close()
+            } catch (_: IOException) {
+                // The connection was already discarded.
+            }
+            stream = null
+            conn = null
+        }
+
+        @Synchronized
+        override fun close() {
+            closed = true
+            finish()
+        }
+    }
+}
