@@ -9,7 +9,8 @@ class Playback @JvmOverloads constructor(
     private val focus: Focus,
     private val listener: Listener,
     initialSpeed: Int = 10,
-    private val saveSpeed: (Int) -> Unit = {}
+    private val saveSpeed: (Int) -> Unit = {},
+    private val onFinished: (Podcast.Episode) -> Boolean = { false }
 ) {
     interface VariableSpeed {
         fun speed(tenths: Int)
@@ -105,17 +106,16 @@ class Playback @JvmOverloads constructor(
             }
 
             override fun finished() {
-                if (request != generation) return
+                // Pause, selection changes and Stop trump an EOF callback
+                // that the decoder had already queued on the main looper.
+                if (request != generation || !playing) return
                 position = 0
                 stop()
-                listener.changed(true)
+                if (episode?.let(onFinished) != true) listener.changed(true)
             }
 
             override fun failed(reason: String) {
-                if (request != generation) return
-                stop()
-                error = reason
-                listener.changed(true)
+                if (request == generation) this@Playback.failed(reason)
             }
         })
     }
@@ -130,6 +130,12 @@ class Playback @JvmOverloads constructor(
             output.start()
             persist()
         }
+        listener.changed(true)
+    }
+
+    internal fun failed(reason: String) {
+        stop()
+        error = reason
         listener.changed(true)
     }
 

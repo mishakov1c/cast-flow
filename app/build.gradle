@@ -16,7 +16,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 4
-        versionName = '0.2.0-dev.castflow.1'
+        versionName = '0.2.0-beta.2'
         manifestPlaceholders = [appLabel: '@string/app_name']
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }

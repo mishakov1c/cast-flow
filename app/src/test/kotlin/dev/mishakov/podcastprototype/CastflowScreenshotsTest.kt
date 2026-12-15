@@ -79,7 +79,7 @@ class CastflowScreenshotsTest {
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             assertNotNull(dialog)
             assertTrue(descendants(dialog.window!!.decorView).filterIsInstance<TextView>()
-                .any { it.text.startsWith("Castflow 0.2.0-dev.castflow.1") })
+                .any { it.text.startsWith("Castflow 0.2.0-beta.2") })
             assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
             // AlertController posts its button callback to a Handler. Drain
             // the PAUSED test looper before observing the actual browser intent.

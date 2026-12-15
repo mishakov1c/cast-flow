@@ -20,6 +20,7 @@ class Problem(explanation: String) : IOException(explanation) {
         const val AUDIO = "Не удалось воспроизвести выпуск. Проверьте интернет или выберите другой."
         const val DB = "Не удалось сохранить подписку. Проверьте свободное место."
         const val DUPLICATE = "Эта подписка уже есть."
+        const val PLAYBACK_SERVICE = "Не удалось запустить плеер. Откройте Castflow и попробуйте снова."
         const val BUSY = "Не удалось включить звук. Попробуйте после звонка или другого проигрывателя."
 
         fun message(error: Exception, fallback: String): String = when (error) {

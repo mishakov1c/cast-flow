@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -42,7 +43,7 @@ class PrototypeCompatibilityTest {
         }
         Library(app).use { db ->
             val after = db.load()
-            assertEquals(2, db.readableDatabase.version)
+            assertEquals(3, db.readableDatabase.version)
             assertEquals("Студия & тест", after.shows.getValue(Samples.FEED).title)
             assertEquals(Samples.TRACK, after.last?.audio)
             assertEquals(45_000, after.position(checkNotNull(after.last)))
@@ -99,6 +100,38 @@ class PrototypeCompatibilityTest {
             assertEquals(show.title, state.shows.getValue(show.source).title)
             assertTrue(state.feed.single().same(episode))
             assertEquals(23_000, state.position(episode))
+        }
+    }
+
+    @Test fun listenedKeepsPositionAndSurvivesRefreshAndReopen() {
+        val show = Rss.parse(Samples.FEED, Samples.rss().toByteArray())
+        val episode = show.episodes.single()
+        Library(app).use { db ->
+            db.save(show, false)
+            db.position(episode, 24_000)
+            assertFalse(db.load().listenedTo(episode))
+            assertTrue(db.markListened(episode, true))
+            db.save(show, true)
+        }
+        Library(app).use { db ->
+            var state = db.load()
+            assertEquals(24_000, state.position(episode))
+            assertTrue(state.listenedTo(episode))
+            assertTrue(db.markListened(episode, false))
+            state = db.load()
+            assertFalse(state.listenedTo(episode))
+            assertEquals(24_000, state.position(episode))
+        }
+    }
+
+    @Test fun importedEmptySubscriptionCanRefreshButCannotBeAddedTwice() {
+        val show = Rss.parse(Samples.FEED, Samples.rss().toByteArray())
+        Library(app).use { db ->
+            db.writableDatabase.execSQL("INSERT INTO podcasts VALUES(?,?)", arrayOf(show.source, "OPML"))
+            assertTrue(db.load().shows.getValue(show.source).episodes.isEmpty())
+            assertEquals(Problem.DUPLICATE, assertThrows(Problem::class.java) { db.save(show, false) }.message)
+            db.save(show, true)
+            assertEquals(show.episodes.single().audio, db.load().shows.getValue(show.source).episodes.single().audio)
         }
     }
 }
