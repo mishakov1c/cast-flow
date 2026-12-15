@@ -2,6 +2,7 @@
 package dev.mishakov.podcastprototype
 
 import android.content.Context
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -39,8 +40,12 @@ class PublishedBetaUpgradeProbe {
     private fun enabled() {
         check(InstrumentationRegistry.getArguments().getString("publishedBetaFixture") == "true")
         check(context.packageName == "dev.mishakov.awesomecast")
-        check(android.os.Build.FINGERPRINT.contains("generic") ||
-            android.os.Build.FINGERPRINT.contains("emulator") || android.os.Build.MODEL.contains("sdk"))
+        // Match the independent shell gate without relying on arbitrary
+        // manufacturer/model strings for stock Android emulator images.
+        val qemu = ParcelFileDescriptor.AutoCloseInputStream(
+            instrumentation.uiAutomation.executeShellCommand("getprop ro.kernel.qemu")
+        ).bufferedReader().use { it.readText().trim() }
+        check(qemu == "1") { "The guarded migration probe runs only on the CI emulator" }
     }
 
     @Suppress("DEPRECATION")

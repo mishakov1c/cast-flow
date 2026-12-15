@@ -81,7 +81,12 @@ class CastflowScreenshotsTest {
             assertTrue(descendants(dialog.window!!.decorView).filterIsInstance<TextView>()
                 .any { it.text.startsWith("Castflow 0.2.0-dev.castflow.1") })
             assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
-            val opened = shadowOf(app).nextStartedActivity
+            // AlertController posts its button callback to a Handler. Drain
+            // the PAUSED test looper before observing the actual browser intent.
+            shadowOf(Looper.getMainLooper()).idle()
+            val opened = requireNotNull(shadowOf(app).nextStartedActivity) {
+                "The About button did not start the external browser"
+            }
             assertEquals(Intent.ACTION_VIEW, opened.action)
             assertTrue(opened.hasCategory(Intent.CATEGORY_BROWSABLE))
             assertEquals("https://github.com/mishakov1c/cast-flow/releases", opened.dataString)
