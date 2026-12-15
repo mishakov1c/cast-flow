@@ -288,7 +288,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
 
     private fun details(show: Podcast) {
         val hero = d.line(body, d.box(true))
-        d.add(hero, Design.Artwork(app, show.title, false), 84, 84)
+        d.add(hero, app.showArtwork(show), 84, 84)
         d.gap(hero, 16)
         val names = d.add(hero, d.box(false), 0, AUTO, 1f)
         d.line(names, d.title(show.title, 21, d.text, 4))

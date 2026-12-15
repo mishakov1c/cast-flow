@@ -89,7 +89,7 @@ class PublishedBetaUpgradeProbe {
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
         assertEquals(TransferMode.READY, downloads.view(ep).mode)
-        assertEquals(3, Library(context).use { it.readableDatabase.version })
+        assertEquals(4, Library(context).use { it.readableDatabase.version })
         val savedCopy = downloads.offline(ep)
         assertNotNull(savedCopy)
         assertTrue(digest(data).contentEquals(digest(requireNotNull(savedCopy).readBytes())))

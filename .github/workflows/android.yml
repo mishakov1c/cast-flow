@@ -276,9 +276,12 @@ jobs:
           - sdk: 28
             image: '28'
             ram: '2048M'
+            gpu: swiftshader_indirect
           - sdk: 37
             image: '37.0'
             ram: '4096M'
+            # Avoid the deprecated indirect renderer on the API 37 system image.
+            gpu: software
     env:
       AC_PLAYBACK_SDK: ${{ matrix.sdk }}
     steps:
@@ -307,6 +310,7 @@ jobs:
           target: default
           ram-size: ${{ matrix.ram }}
           profile: pixel_6
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 480
           disable-animations: true
           pre-emulator-launch-script: df -h "$HOME"

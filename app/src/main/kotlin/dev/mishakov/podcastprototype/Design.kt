@@ -4,11 +4,13 @@ package dev.mishakov.podcastprototype
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -250,7 +252,7 @@ class Design(private val context: Context) {
         }
     }
 
-    /** Stable local covers, without third-party thumbnail requests. */
+    /** Stable local placeholder; binding a thumbnail never changes the layout. */
     class Artwork(context: Context, key: String?, private val banner: Boolean) : View(context) {
         constructor(context: Context) : this(context, null, false)
 
@@ -268,11 +270,21 @@ class Design(private val context: Context) {
         private val seed = key?.hashCode() ?: 0
         private val colors = palettes[Math.floorMod(seed, palettes.size)]
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val imageRect = RectF()
         private val clip = Path()
         private var shader: Shader? = null
+        internal var thumbnail: Bitmap? = null
+            private set
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        internal fun display(bitmap: Bitmap) {
+            if (thumbnail === bitmap) return
+            thumbnail = bitmap
+            invalidate()
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -288,6 +300,16 @@ class Design(private val context: Context) {
             val s = minOf(w, h)
             canvas.save()
             canvas.clipPath(clip)
+            thumbnail?.let { image ->
+                val scale = maxOf(w / image.width, h / image.height)
+                val left = (w - image.width * scale) / 2
+                val top = (h - image.height * scale) / 2
+                imageRect.set(left, top, w - left, h - top)
+                canvas.drawColor(colors[0])
+                canvas.drawBitmap(image, null, imageRect, imagePaint)
+                canvas.restore()
+                return
+            }
             paint.style = Paint.Style.FILL
             paint.shader = shader
             canvas.drawRect(0f, 0f, w, h, paint)
