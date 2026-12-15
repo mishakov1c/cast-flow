@@ -40,17 +40,13 @@ jobs:
         with:
           api-level: 35
           arch: x86_64
-          target: google_apis
+          # Stock AOSP 35: no dependency on Google APIs, accounts, or Play
+          # Services. This leaves disk space for the full Pixel data image.
+          target: default
           profile: pixel_6
-          avd-name: test
-          # The default Pixel partition can exceed the space left on private runners.
-          disk-size: 2048M
-          # avdmanager may already supply this key; the runner appends a second
-          # value. Give every entry the same size in this job's new test AVD.
           pre-emulator-launch-script: |
             df -h "$HOME"
-            sed -i -E 's/^disk[.]dataPartition[.]size[[:space:]]*=.*/disk.dataPartition.size=2048M/' "$ANDROID_AVD_HOME/test.avd/config.ini"
-            grep -F 'disk.dataPartition.size=2048M' "$ANDROID_AVD_HOME/test.avd/config.ini"
+            test "$(df -Pm "$HOME" | awk 'NR == 2 { print $4 }')" -ge 7400
           emulator-boot-timeout: 360
           disable-animations: true
           script: gradle --console=plain :app:connectedDebugAndroidTest
