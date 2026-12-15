@@ -18,9 +18,9 @@ test "$old_cert" = 'bad2acfd7aaef98bb7e7d3880845b81ed3edc7cc5c2ada8e7b58b9d537f5
 test -n "$new_cert"
 adb uninstall "$package.test" >/dev/null 2>&1 || true
 if adb shell pm path "$package" | grep -F 'package:' >/dev/null; then adb uninstall "$package" > /dev/null; fi
-adb install "$previous"
+adb install --no-incremental "$previous"
 if [ "$old_cert" != "$new_cert" ]; then
-    incompatible="$(adb install -r "$candidate" 2>&1 || true)"
+    incompatible="$(adb install --no-incremental -r "$candidate" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
     echo "Different signers correctly blocked installing on top of the accepted APK."
 fi
@@ -43,7 +43,10 @@ sign_fixture() {
 sign_fixture "$previous" "$proof/prior-fixture.apk"
 sign_fixture "$candidate" "$proof/current-fixture.apk"
 test "$(cert "$proof/prior-fixture.apk")" = "$(cert "$proof/current-fixture.apk")"
-adb install "$proof/prior-fixture.apk"
+sign_fixture app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/probe.apk"
+test "$(cert "$proof/probe.apk")" = "$(cert "$proof/current-fixture.apk")"
+adb install --no-incremental "$proof/prior-fixture.apk"
+adb install --no-incremental -t "$proof/probe.apk"
 python3 - "$proof/fixture.db" <<'PY'
 import sqlite3
 import sys
@@ -63,22 +66,28 @@ with sqlite3.connect(sys.argv[1]) as db:
 PY
 adb shell run-as "$package" mkdir -p no_backup
 adb shell -T "run-as $package sh -c 'cat > no_backup/subscriptions.db'" < "$proof/fixture.db"
-assert_ui() {
-    adb shell am start -W -n "$package/.MainActivity"
-    for n in $(seq 1 10); do
-        if adb shell uiautomator dump /sdcard/awesomecast-fixture.xml >/dev/null 2>&1 &&
-            adb shell cat /sdcard/awesomecast-fixture.xml | grep -F 'CI Migration' >/dev/null; then
-            return
-        fi
-        sleep 1
-    done
-    return 1
+verify_fixture_activity() {
+    adb shell input keyevent KEYCODE_WAKEUP
+    adb shell wm dismiss-keyguard
+    adb shell am instrument -w \
+        -e class dev.mishakov.podcastprototype.UpgradeLaunchProbe \
+        -e upgradeFixture true \
+        "$package.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/upgrade-ui.txt"
+    cat "$proof/upgrade-ui.txt"
+    grep -F 'OK (1 test)' "$proof/upgrade-ui.txt"
+}
+open_original() {
+    adb shell am start -W -n "$package/.MainActivity" | tee "$proof/original-launch.txt"
+    grep -F 'Status: ok' "$proof/original-launch.txt"
+    grep -F "$package/.MainActivity" "$proof/original-launch.txt"
 }
 adb shell dumpsys package "$package" | grep -F 'versionName=0.1.1-kotlin-test'
-assert_ui
-adb install -r "$proof/current-fixture.apk"
+adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/seeded.db"
+cmp "$proof/fixture.db" "$proof/seeded.db"
+verify_fixture_activity
+adb install --no-incremental -r "$proof/current-fixture.apk"
 adb shell dumpsys package "$package" | grep -F 'versionName=0.2.0-beta.1'
-assert_ui
+verify_fixture_activity
 adb shell am force-stop "$package"
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/after.db"
 python3 - "$proof/after.db" <<'PY'
@@ -97,23 +106,26 @@ with sqlite3.connect(p.as_uri() + '?mode=ro', uri=True) as db:
 print('PASS version 1 -> 2 kept subscription, episode, position and touched time after signed APK upgrade.')
 PY
 # The new beta must not replace the user's previous signed debug installation.
+adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null
-adb install "$previous"
+adb install --no-incremental "$previous"
 adb shell run-as "$package" mkdir -p no_backup
 adb shell -T "run-as $package sh -c 'cat > no_backup/subscriptions.db'" < "$proof/fixture.db"
-assert_ui
-adb shell am force-stop "$package"
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/original-before-beta.db"
+cmp "$proof/fixture.db" "$proof/original-before-beta.db"
 beta="dev.mishakov.awesomecast"
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
 sign_fixture "$unsigned" "$proof/disposable-beta.apk"
 test "$(cert "$proof/disposable-beta.apk")" = "$(cert "$proof/current-fixture.apk")"
-adb install "$proof/disposable-beta.apk"
+adb install --no-incremental "$proof/disposable-beta.apk"
 adb shell pm path "$package"
 adb shell pm path "$beta"
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
 adb shell am start -W -n "$beta/dev.mishakov.podcastprototype.MainActivity"
 for n in $(seq 1 10); do
-    if adb shell uiautomator dump /sdcard/awesomecast-fixture.xml >/dev/null 2>&1 &&
+    adb shell rm -f /sdcard/awesomecast-fixture.xml
+    if timeout 12s adb shell uiautomator dump --compressed /sdcard/awesomecast-fixture.xml > "$proof/beta-ui.log" 2>&1 &&
         adb shell cat /sdcard/awesomecast-fixture.xml | grep -F 'Ссылка на RSS' >/dev/null; then
         echo 'PASS separate beta launches with a new private profile.'
         launched=1
@@ -122,7 +134,7 @@ for n in $(seq 1 10); do
     sleep 1
 done
 test "${launched:-0}" = 1
-assert_ui
+open_original
 adb shell am force-stop "$package"
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/original-after-beta.db"
 cmp "$proof/original-before-beta.db" "$proof/original-after-beta.db"

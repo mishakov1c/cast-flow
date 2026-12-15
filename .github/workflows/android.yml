@@ -59,7 +59,7 @@ jobs:
           emulator-boot-timeout: 360
           disable-animations: true
           script: |
-            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true :app:connectedDebugAndroidTest :app:assembleRelease
+            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe :app:connectedDebugAndroidTest :app:assembleRelease
             bash tools/ci_verify_beta_upgrade.sh
 
       # Warm the Maven resolver before starting JVM tests. This is after the
