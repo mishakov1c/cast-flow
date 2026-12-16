@@ -107,11 +107,15 @@ class CastflowScreenshotsTest {
         val version = "0.2.0-beta.10"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.2.0-beta.4"), releaseJson(version))) }
+            app.response = { url ->
+                assertEquals(UpdateCheck.STATIC, url.toString())
+                val releases = releaseList(releaseJson("0.2.0-beta.5"), releaseJson(version))
+                ReleaseConnection(url, """{"schemaVersion":1,"repository":"mishakov1c/cast-flow","releases":$releases}""")
+            }
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.4"))
+            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.5"))
             val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             assertEquals("Проверить обновления", check.text.toString())
             assertEquals(0, app.checks.get())
