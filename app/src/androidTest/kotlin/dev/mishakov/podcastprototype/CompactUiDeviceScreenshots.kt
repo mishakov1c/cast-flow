@@ -3,6 +3,12 @@ package dev.mishakov.podcastprototype
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.Rect
+import android.widget.ScrollView
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
@@ -46,8 +52,8 @@ class CompactUiDeviceScreenshots {
     }
 
     @Test fun captureProductionViews() {
-        val prefix = InstrumentationRegistry.getArguments().getString("compactWidth") ?: return
-        require(prefix == "narrow" || prefix == "wide")
+        val prefix = InstrumentationRegistry.getArguments().getString("compactVariant") ?: return
+        require(prefix in setOf("narrow-dark-320dp", "wide-light-430dp"))
         ParcelFileDescriptor.AutoCloseInputStream(probe.uiAutomation.executeShellCommand("getprop ro.kernel.qemu")).use {
             assertEquals("1", it.bufferedReader().readText().trim())
         }
@@ -62,6 +68,32 @@ class CompactUiDeviceScreenshots {
                 }, "", "Описание подкаста для проверки компактной шапки."), false)
             }
         }
+        val downloads = EpisodeDownloads.get(context)
+        val seeded = Library(context).use { it.load().shows.getValue(sources.last()).episodes.take(3) }
+        val wav = ByteBuffer.allocate(44 + 8000 * 90 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
+            putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
+            put("data".toByteArray()); putInt(capacity() - 44)
+        }.array()
+        val transport = Transport(Transport.Connector { url ->
+            check(seeded.any { it.audio == url.toString() })
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "audio/wav"
+                override fun getContentLengthLong() = wav.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(wav)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        seeded.take(2).forEach { episode ->
+            assertTrue(downloads.enqueue(episode, transport))
+            downloads.run(requireNotNull(downloads.next())) {}
+            assertEquals(TransferMode.READY, downloads.view(episode).mode)
+        }
+        assertTrue(downloads.enqueue(seeded.last(), transport))
+        assertEquals(TransferMode.QUEUED, downloads.view(seeded.last()).mode)
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 val deadline = SystemClock.elapsedRealtime() + 15_000
@@ -76,11 +108,54 @@ class CompactUiDeviceScreenshots {
                 shot(prefix, "grid")
                 scenario.onActivity { click(it, it.library.shows.getValue(sources.last()).title) }
                 shot(prefix, "podcast")
-                scenario.onActivity { click(it, "Лента") }
+                scenario.onActivity { app ->
+                    val scroll = views(app.window.decorView).filterIsInstance<ScrollView>().first()
+                    scroll.scrollTo(0, scroll.getChildAt(0).height)
+                    assertTrue("detail did not scroll", scroll.scrollY > 0)
+                }
+                shot(prefix, "podcast-collapsed")
+                scenario.onActivity { app ->
+                    app.goBack()
+                    assertTrue(app.channel == null)
+                    click(app, "Лента")
+                }
                 shot(prefix, "feed")
-                scenario.onActivity { click(it, "Загрузки") }
+                scenario.onActivity { app ->
+                    click(app, "Загрузки")
+                    val titles = views(app.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                    assertTrue(titles.contains("Скачанные выпуски · 2") && titles.contains("В очереди"))
+                    click(app, "Воспроизвести: " + seeded.first().title)
+                }
+                fun await(label: String, condition: (MainActivity) -> Boolean) {
+                    val until = SystemClock.elapsedRealtime() + 15_000
+                    while (SystemClock.elapsedRealtime() < until) {
+                        var pass = false
+                        scenario.onActivity { pass = condition(it) }
+                        if (pass) return
+                        SystemClock.sleep(70)
+                    }
+                    throw AssertionError(label)
+                }
+                await("Synthetic offline playback did not start") { seeded.first().same(it.player.episode) && it.player.playing }
                 shot(prefix, "downloads")
-                scenario.onActivity { click(it, "Настройки") }
+                shot(prefix, "mini-playing")
+                scenario.onActivity { app ->
+                    click(app, "Вперёд на 30 секунд")
+                    assertTrue(!app.expanded)
+                }
+                await("Mini player did not seek +30 sec") { it.player.position in 28_000..37_000 && !it.expanded }
+                scenario.onActivity { app ->
+                    click(app, "Назад на 15 секунд")
+                    assertTrue(!app.expanded)
+                }
+                await("Mini player did not seek -15 sec") { it.player.position in 13_000..23_000 && !it.expanded }
+                scenario.recreate()
+                await("Playback or download tab not restored") { it.ready && it.offlineShelf && seeded.first().same(it.player.episode) }
+                scenario.onActivity { app ->
+                    click(app, "Подписки")
+                    assertTrue(!app.expanded && !app.offlineShelf && seeded.first().same(app.player.episode))
+                    click(app, "Настройки")
+                }
                 shot(prefix, "settings")
                 scenario.onActivity { it.goBack(); click(it, "Подписки"); click(it, "Добавить подкаст") }
                 scenario.onActivity { assertTrue(it.adding) }
