@@ -97,7 +97,7 @@ import sqlite3
 import sys
 
 with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
-    assert db.execute('PRAGMA user_version').fetchone() == (4,)
+    assert db.execute('PRAGMA user_version').fetchone() == (5,)
     assert db.execute('PRAGMA quick_check').fetchone() == ('ok',)
     assert db.execute('SELECT name,artwork FROM podcasts').fetchall() == [('CI Migration', '')]
     assert db.execute('SELECT name,lastMs,touched,description,listened,artwork FROM episodes').fetchall() == [

@@ -106,10 +106,22 @@ public class LaunchTest {
     private static View tag(MainActivity a,String description) {
         return find(root(a),v->description.contentEquals(v.getContentDescription() == null ? "" : v.getContentDescription()));
     }
-    private static View label(MainActivity a,String text) {
-        return find(root(a),v->v instanceof TextView && text.contentEquals(((TextView)v).getText()));
+    private static View dialogRoot() {
+        android.app.Dialog dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog();
+        return dialog != null && dialog.isShowing() ? dialog.getWindow().getDecorView() : null;
     }
-    private static EditText field(MainActivity a) { return (EditText)find(root(a),v->v instanceof EditText); }
+    private static View label(MainActivity a,String text) {
+        View sheet = dialogRoot();
+        View hit = sheet == null ? null : find(sheet,v->v instanceof TextView && v.isClickable() && text.contentEquals(((TextView)v).getText()));
+        if (hit == null && sheet != null) hit = find(sheet,v->v instanceof TextView && text.contentEquals(((TextView)v).getText()));
+        return hit != null ? hit : find(root(a),v->v instanceof TextView && text.contentEquals(((TextView)v).getText()));
+    }
+    private static EditText field(MainActivity a) {
+        if (dialogRoot() == null) tap(tag(a,"Добавить подкаст"));
+        View sheet = dialogRoot();
+        assertNotNull("RSS bottom sheet was not displayed",sheet);
+        return (EditText)find(sheet,v->v instanceof EditText);
+    }
     private static void tap(View view) {
         assertNotNull("View not found",view);
         while (!view.isClickable() && view.getParent() instanceof View) view=(View)view.getParent();

@@ -87,7 +87,9 @@ class CastflowScreenshotsTest {
 
     private fun aboutFromToolbar(app: MainActivity): AlertDialog {
         val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-        assertTrue(descendants(root).first { it.contentDescription == "Настройки" }.performClick())
+        if (descendants(root).none { it.contentDescription == "Проверить обновления" }) {
+            assertTrue(descendants(root).first { it.contentDescription == "Настройки" }.performClick())
+        }
         assertTrue(descendants(root).first { it.contentDescription == "Проверить обновления" }.performClick())
         return requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
     }
@@ -230,7 +232,9 @@ class CastflowScreenshotsTest {
             val root = requireNotNull(app.findViewById<View>(android.R.id.content))
             app.downloaded()
             assertNotNull(label(root, "Загрузки"))
-            assertEquals(2, descendants(root).filterIsInstance<TextView>().count { it.text == "Скачано" })
+            assertNotNull(label(root, "Скачанные выпуски · 2"))
+            assertEquals(2, descendants(root).count { it.contentDescription?.startsWith("Действия выпуска: ") == true })
+            assertEquals(0, descendants(root).filterIsInstance<TextView>().count { it.text == "Скачано" })
             snapshot(root, "07-downloads-tall.png")
 
             assertTrue(first.same(app.player.episode))
@@ -291,6 +295,7 @@ class CastflowScreenshotsTest {
             assertNotNull(label(sheet, "Ссылка на RSS"))
             assertNotNull(label(sheet, "Импорт OPML"))
             dialog.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
             assertFalse(app.adding)
         }
     }

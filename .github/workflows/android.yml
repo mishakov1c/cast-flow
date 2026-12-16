@@ -77,10 +77,11 @@ jobs:
           emulator-boot-timeout: 360
           disable-animations: true
           script: |
-            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe,dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe :app:connectedDebugAndroidTest :app:assembleRelease
+            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe,dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe,dev.mishakov.podcastprototype.CompactUiDeviceScreenshots :app:connectedDebugAndroidTest :app:assembleRelease
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:signingReport > "$RUNNER_TEMP/castflow-debug-signing-report.txt"
             bash tools/ci_verify_beta_upgrade.sh
+            bash tools/ci_capture_compact_ui.sh
 
       - name: Require device cases and verify both APK identities
         run: |
@@ -197,6 +198,14 @@ jobs:
             ${{ runner.temp }}/verified/
             ${{ runner.temp }}/unsigned/
 
+      - name: Preserve actual compact emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Castflow-compact-device-screens
+          path: ${{ runner.temp }}/castflow-native-compact/
+          if-no-files-found: warn
+
   jvm:
     name: JVM, Robolectric and lint gate
     runs-on: ubuntu-24.04
@@ -267,7 +276,9 @@ jobs:
           expected_shots = {'01-empty.png', '02-episodes.png', '03-mini.png', '04-player.png',
                             '05-timeline.png', '06-reopened.png', '07-downloads-tall.png', '08-player-tall.png',
                             '09-episode-artwork-synthetic.png', '10-subscriptions-real-artwork-synthetic.png',
-                            '11-timeline-row-artwork-synthetic.png', '12-podcast-row-artwork-synthetic.png'}
+                            '11-timeline-row-artwork-synthetic.png', '12-podcast-row-artwork-synthetic.png',
+                            'compact-subscriptions.png', 'compact-grid.png', 'compact-podcast.png',
+                            'compact-feed.png', 'compact-downloads.png', 'compact-settings.png'}
           assert {s.name for s in shots} == expected_shots and all(s.stat().st_size > 0 for s in shots)
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY

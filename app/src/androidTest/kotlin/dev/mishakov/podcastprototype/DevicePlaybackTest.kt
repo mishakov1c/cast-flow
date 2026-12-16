@@ -60,7 +60,7 @@ class DevicePlaybackTest {
                     views(it).filterIsInstance<EditText>().any { field -> field.hint == "https://…" }
                 }
                 views(sheet).filterIsInstance<EditText>().single().setText("http://example.invalid/feed")
-                val button = views(sheet).filterIsInstance<TextView>().first { it.text.toString() == "Добавить подкаст" }
+                val button = views(sheet).filterIsInstance<TextView>().first { it.isClickable && it.text.toString() == "Добавить подкаст" }
                 assertTrue(button.performClick())
                 assertTrue(views(sheet).filterIsInstance<TextView>().any {
                     it.visibility == View.VISIBLE && it.text.toString() == Problem.LINK
@@ -287,7 +287,7 @@ class DevicePlaybackTest {
                 scenario.onActivity { app ->
                     app.downloaded()
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-                    assertTrue(views(root).filterIsInstance<TextView>().any { it.text == "Скачано" })
+                    assertTrue(views(root).filterIsInstance<TextView>().any { it.text == "Скачанные выпуски · 1" })
                     app.player.setSpeed(10)
                     app.play(episode) // the actual feed/media host is deliberately nonexistent
                 }

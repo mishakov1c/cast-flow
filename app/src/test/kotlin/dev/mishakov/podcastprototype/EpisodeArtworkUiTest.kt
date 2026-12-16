@@ -249,9 +249,10 @@ class EpisodeArtworkUiTest {
             layout(root)
             assertTrue(row(root, series).performClick())
             layout(root)
-            await("Podcast detail rows did not reuse real artwork") {
-                pixel(row(root, first)) == Color.RED && pixel(row(root, fallback)) == Color.BLUE
+            await("Podcast detail must show unique episode artwork without duplicating its header cover") {
+                pixel(row(root, first)) == Color.RED && pixel(row(root, fallback)) == null
             }
+            assertTrue(descendants(root).filterIsInstance<Design.Artwork>().any { pixel(it) == Color.BLUE })
             snapshot(root, "12-podcast-row-artwork-synthetic.png")
             assertEquals(listOf(showArt, epArt, farArt), hits.toList())
             assertFalsePlayback(ui)

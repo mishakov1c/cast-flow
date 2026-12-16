@@ -686,16 +686,21 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         draw(queries[key].orEmpty())
     }
 
-    private fun dayKey(episode: Podcast.Episode) = if (episode.published <= 0L) "Дата не указана"
-        else date.format(Instant.ofEpochMilli(episode.published).atZone(ZoneId.systemDefault()))
+    private fun episodeDay(episode: Podcast.Episode) = episode.published.takeIf { it > 0 }
+        ?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+
+    private fun dayLabel(episode: Podcast.Episode) = episodeDay(episode)?.let {
+        if (it.year == java.time.LocalDate.now().year) date.format(it)
+        else DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru")).format(it)
+    } ?: "Дата не указана"
 
     private fun episodes(items: List<Podcast.Episode>, showPodcast: Boolean, downloaded: Boolean = false) {
         val movable = if (downloaded) app.audio.readyDownloads(items).mapTo(hashSetOf(), ::episodeKey) else emptySet()
         val end = minOf(limit, items.size)
         for (i in 0 until end) {
             val ep = items[i]
-            if (showPodcast && !downloaded && (i == 0 || dayKey(ep) != dayKey(items[i - 1]))) {
-                d.line(body, d.title(dayKey(ep), 15, d.accent, 1)).setPadding(0, d.dp(9), 0, d.dp(4))
+            if (showPodcast && !downloaded && (i == 0 || episodeDay(ep) != episodeDay(items[i - 1]))) {
+                d.line(body, d.title(dayLabel(ep), 15, d.accent, 1)).setPadding(0, d.dp(9), 0, d.dp(4))
             }
             val row = d.line(body, d.box(true))
             anchors[episodeKey(ep)] = row

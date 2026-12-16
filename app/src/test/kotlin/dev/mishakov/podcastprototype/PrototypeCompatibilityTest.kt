@@ -180,4 +180,22 @@ class PrototypeCompatibilityTest {
             assertEquals(show.episodes.single().audio, db.load().shows.getValue(show.source).episodes.single().audio)
         }
     }
+
+    @Test
+    fun refreshKeepsRetiredPlayedAndOfflineEpisodesButDoesNotRetainAllNews() {
+        val source = "https://example.invalid/media.xml"
+        fun ep(n: Int) = Podcast.Episode(source, "Demo", "Episode $n", "https://example.invalid/$n.mp3", 31, n.toLong())
+        val listened = ep(1); val partial = ep(2); val offline = ep(3); val untouched = ep(4); val latest = ep(5)
+        Library(app).use { db ->
+            db.save(Podcast(source, "Demo", listOf(listened, partial, offline, untouched), "", "Plain channel description"), false)
+            db.markListened(listened, true)
+            db.position(partial, 3000)
+            db.save(Podcast(source, "Demo", listOf(latest)), true) { it.same(offline) }
+            val current = db.load()
+            assertEquals(setOf(listened.audio, partial.audio, offline.audio, latest.audio), current.feed.map { it.audio }.toSet())
+            assertTrue(current.listenedTo(listened))
+            assertEquals(3000, current.position(partial))
+            assertEquals("Plain channel description", current.shows.getValue(source).description)
+        }
+    }
 }
