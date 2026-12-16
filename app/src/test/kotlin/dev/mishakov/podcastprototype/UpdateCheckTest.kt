@@ -62,11 +62,43 @@ internal fun releaseList(vararg releases: JSONObject): String =
 @Config(sdk = [28])
 class UpdateCheckTest {
     private fun fake(installed: String, vararg releases: JSONObject) =
-        UpdateCheck.check(installed) { ReleaseConnection(it, releaseList(*releases)) }
+        UpdateCheck.checkGitHub(installed) { ReleaseConnection(it, releaseList(*releases)) }
+
+    private fun staticFeed(vararg releases: JSONObject) = JSONObject()
+        .put("schemaVersion", 1).put("repository", "mishakov1c/cast-flow")
+        .put("releases", JSONArray(releaseList(*releases))).toString()
+
+    @Test fun validStaticCatalogNeverSpendsGithubApiQuota() {
+        val seen = mutableListOf<String>()
+        val result = UpdateCheck.check("0.2.0-beta.4") { url ->
+            seen.add(url.toString())
+            if (url.toString() == UpdateCheck.STATIC)
+                ReleaseConnection(url, staticFeed(releaseJson("0.2.0-beta.10"), releaseJson("0.2.0-beta.2")))
+            else ReleaseConnection(url, "", status = 429)
+        }
+        assertEquals(listOf(UpdateCheck.STATIC), seen)
+        assertEquals("0.2.0-beta.10", (result as UpdateCheck.Result.Available).version)
+    }
+
+    @Test fun stableUsesStaticStableChannelAndBrokenStaticFallsBack() {
+        val current = UpdateCheck.check("0.2.0") { url ->
+            assertEquals(UpdateCheck.STATIC, url.toString())
+            ReleaseConnection(url, staticFeed(releaseJson("0.2.0"), releaseJson("0.3.0-beta.10")))
+        }
+        assertEquals(UpdateCheck.Result.Current("0.2.0", false), current)
+        val seen = mutableListOf<String>()
+        val limited = UpdateCheck.check("0.2.0-beta.4") { url ->
+            seen.add(url.host)
+            if (url.toString() == UpdateCheck.STATIC) ReleaseConnection(url, "{broken")
+            else ReleaseConnection(url, "", status = 403, headers = mapOf("X-RateLimit-Remaining" to "0"))
+        }
+        assertEquals(listOf("raw.githubusercontent.com", "api.github.com"), seen)
+        assertEquals(UpdateCheck.Result.Error(UpdateCheck.Reason.RATE_LIMIT), limited)
+    }
 
     @Test fun betaNumbersAreComparedNumericallyEvenOutsideFirstPage() {
         val requests = mutableListOf<ReleaseConnection>()
-        val result = UpdateCheck.check("0.2.0-beta.2") { url ->
+        val result = UpdateCheck.checkGitHub("0.2.0-beta.2") { url ->
             assertEquals("https", url.protocol)
             assertEquals("api.github.com", url.host)
             assertEquals("/repos/mishakov1c/cast-flow/releases", url.path)
@@ -107,7 +139,7 @@ class UpdateCheckTest {
             releaseJson("2.0.0-beta.1", prerelease = false), releaseJson("3.0.0", prerelease = true),
             releaseJson("4.0.0-rc.1"), releaseJson("0.1.1-kotlin-test")))
         assertEquals(UpdateCheck.Result.Error(UpdateCheck.Reason.UNSUPPORTED_VERSION),
-            UpdateCheck.check("0.1.1-kotlin-test") { error("No network for an unsupported installed version") })
+            UpdateCheck.checkGitHub("0.1.1-kotlin-test") { error("No network for an unsupported installed version") })
     }
 
     @Test fun onlyTheExactUploadedOfficialApkCanBeOpenedDirectly() {
@@ -134,9 +166,9 @@ class UpdateCheckTest {
     @Test fun offlineTimeoutQuotaAndOtherHttpErrorsAreDistinct() {
         val installed = "0.2.0-beta.2"
         assertEquals(UpdateCheck.Result.Error(UpdateCheck.Reason.NETWORK),
-            UpdateCheck.check(installed) { throw UnknownHostException("synthetic") })
+            UpdateCheck.checkGitHub(installed) { throw UnknownHostException("synthetic") })
         assertEquals(UpdateCheck.Result.Error(UpdateCheck.Reason.TIMEOUT),
-            UpdateCheck.check(installed) { throw SocketTimeoutException("synthetic") })
+            UpdateCheck.checkGitHub(installed) { throw SocketTimeoutException("synthetic") })
         for ((code, headers, expected) in listOf(
             Triple(403, mapOf("X-RateLimit-Remaining" to "0"), UpdateCheck.Reason.RATE_LIMIT),
             Triple(403, mapOf("Retry-After" to "60"), UpdateCheck.Reason.RATE_LIMIT),
@@ -146,7 +178,7 @@ class UpdateCheckTest {
             Triple(500, emptyMap(), UpdateCheck.Reason.HTTP),
         )) {
             lateinit var conn: ReleaseConnection
-            val result = UpdateCheck.check(installed) { ReleaseConnection(it, "ignored", code, headers).also { c -> conn = c } }
+            val result = UpdateCheck.checkGitHub(installed) { ReleaseConnection(it, "ignored", code, headers).also { c -> conn = c } }
             assertEquals(UpdateCheck.Result.Error(expected), result)
             assertTrue(conn.closed)
         }
@@ -156,11 +188,11 @@ class UpdateCheckTest {
         val installed = "0.2.0-beta.2"
         val bad = UpdateCheck.Result.Error(UpdateCheck.Reason.RESPONSE)
         for (response in listOf("{}", "[", "[5]", "[] {}", "[]\u0000{}", "[" + " ".repeat(520 * 1024) + "]")) {
-            assertEquals(bad, UpdateCheck.check(installed) { ReleaseConnection(it, response) })
+            assertEquals(bad, UpdateCheck.checkGitHub(installed) { ReleaseConnection(it, response) })
         }
-        assertEquals(bad, UpdateCheck.check(installed) { ReleaseConnection(it, "[]", reportedLength = 1_000_000) })
+        assertEquals(bad, UpdateCheck.checkGitHub(installed) { ReleaseConnection(it, "[]", reportedLength = 1_000_000) })
         var pages = 0
-        assertEquals(bad, UpdateCheck.check(installed) { url ->
+        assertEquals(bad, UpdateCheck.checkGitHub(installed) { url ->
             pages++
             ReleaseConnection(url, releaseList(releaseJson(installed)), headers =
                 mapOf("Link" to "<https://api.github.com/example>; rel=\"next\""))

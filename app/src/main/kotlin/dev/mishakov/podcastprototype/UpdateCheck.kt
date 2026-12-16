@@ -17,6 +17,7 @@ import org.json.JSONTokener
 /** A bounded, explicit read of the public Castflow release list. No APK is fetched here. */
 internal object UpdateCheck {
     const val RELEASES = "https://github.com/mishakov1c/cast-flow/releases"
+    internal const val STATIC = "https://raw.githubusercontent.com/mishakov1c/cast-flow/build-status/releases.json"
     private const val API = "https://api.github.com/repos/mishakov1c/cast-flow/releases"
     private const val MAX_PAGES = 4
     private const val PAGE_SIZE = 30
@@ -81,7 +82,7 @@ internal object UpdateCheck {
         return minOf(millis, IO_MILLIS.toLong()).toInt()
     }
 
-    private fun response(connection: HttpURLConnection, deadline: Long): JSONArray {
+    private fun jsonResponse(connection: HttpURLConnection, deadline: Long): Any {
         if (connection.contentLengthLong > PAGE_BYTES) throw InvalidResponse()
         val bytes = ByteArrayOutputStream(8192)
         connection.inputStream.use { input ->
@@ -98,12 +99,53 @@ internal object UpdateCheck {
         val source = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
         if ('\u0000' in source) throw InvalidResponse()
         val json = JSONTokener(source)
-        val releases = json.nextValue() as? JSONArray ?: throw InvalidResponse()
-        if (json.nextClean() != '\u0000' || releases.length() > PAGE_SIZE) throw InvalidResponse()
-        return releases
+        val value = json.nextValue()
+        if (json.nextClean() != '\u0000') throw InvalidResponse()
+        return value
     }
 
     internal fun check(
+        installed: String,
+        connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpsURLConnection },
+    ): Result {
+        val current = version(installed) ?: return Result.Error(Reason.UNSUPPORTED_VERSION)
+        val deadline = System.nanoTime() + 4_000_000_000L
+        val result = try {
+            val connection = connect(URL(STATIC))
+            try {
+                connection.requestMethod = "GET"
+                connection.connectTimeout = timeLeft(deadline)
+                connection.readTimeout = timeLeft(deadline)
+                connection.useCaches = false
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("Accept", "application/json")
+                if (connection.responseCode != 200) throw InvalidResponse()
+                val feed = jsonResponse(connection, deadline) as? JSONObject ?: throw InvalidResponse()
+                if (feed.opt("schemaVersion") != 1 || feed.opt("repository") != "mishakov1c/cast-flow")
+                    throw InvalidResponse()
+                val releases = feed.optJSONArray("releases") ?: throw InvalidResponse()
+                if (releases.length() !in 1..PAGE_SIZE) throw InvalidResponse()
+                val trusted = (0 until releases.length()).map {
+                    val item = releases.optJSONObject(it) ?: throw InvalidResponse()
+                    release(item, includeBeta = true) ?: throw InvalidResponse()
+                }
+                val best = trusted.filter { current.beta != null || it.version.beta == null }
+                    .maxByOrNull { it.version }
+                if (best == null) Result.NoRelease
+                else if (best.version > current) Result.Available(best.version.toString(), best.url, best.apk)
+                else Result.Current(best.version.toString(), current > best.version)
+            } finally {
+                connection.disconnect()
+            }
+        } catch (_: IOException) {
+            null
+        } catch (_: JSONException) {
+            null
+        }
+        return result ?: checkGitHub(installed, connect)
+    }
+
+    internal fun checkGitHub(
         installed: String,
         connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpsURLConnection },
     ): Result {
@@ -131,7 +173,8 @@ internal object UpdateCheck {
                                 !connection.getHeaderField("Retry-After").isNullOrEmpty())
                         return Result.Error(if (limited) Reason.RATE_LIMIT else Reason.HTTP)
                     }
-                    val releases = response(connection, deadline)
+                    val releases = jsonResponse(connection, deadline) as? JSONArray ?: throw InvalidResponse()
+                    if (releases.length() > PAGE_SIZE) throw InvalidResponse()
                     for (index in 0 until releases.length()) {
                         val picked = release(releases.optJSONObject(index) ?: throw InvalidResponse(),
                             includeBeta = current.beta != null) ?: continue
