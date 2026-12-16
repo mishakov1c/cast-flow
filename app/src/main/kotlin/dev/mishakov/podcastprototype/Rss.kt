@@ -87,7 +87,7 @@ object Rss {
         return Podcast(url, reader.show, reader.items.map {
             Podcast.Episode(url, reader.show, it.title.ifEmpty { "Выпуск без названия" },
                 it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description }, it.artwork.url)
-        }, reader.artwork.url)
+        }, reader.artwork.url, reader.showDescription)
     }
 
     @JvmStatic
@@ -150,6 +150,7 @@ object Rss {
         private val text = StringBuilder()
         var channel = false
         var show = ""
+        var showDescription = ""
         val artwork = Art()
         var failure: String? = null
         private var inChannel = false
@@ -185,6 +186,7 @@ object Rss {
                 inChannel && depth == 3 -> {
                     when {
                         plain && name == "title" -> begin("show")
+                        plain && name == "description" -> begin("show-description")
                         plain && name == "item" && items.size < MAX_ITEMS -> item = Item()
                         plain && name == "image" -> showImage = true
                         else -> artwork.collect(uri, name, attrs)
@@ -220,7 +222,7 @@ object Rss {
             text.clear()
         }
 
-        private val descriptionField get() = recording != 0 && (field == "description" || field == "encoded")
+        private val descriptionField get() = recording != 0 && (field == "description" || field == "encoded" || field == "show-description")
 
         private fun append(markup: String) {
             val left = EpisodeDescription.RAW_LIMIT - text.length
@@ -241,6 +243,7 @@ object Rss {
                 val value = if (descriptionField) EpisodeDescription.plain(text) else displayText(text)
                 when (field) {
                     "show" -> show = value
+                    "show-description" -> showDescription = value.take(12_000)
                     "title" -> item?.title = value
                     "pubDate" -> item?.published = date(value)
                     "duration" -> item?.seconds = duration(value)

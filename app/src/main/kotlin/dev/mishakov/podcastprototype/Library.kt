@@ -9,7 +9,7 @@ import java.io.File
 
 /** The no-backup path and existing rows match the Java prototype. */
 class Library(context: Context) : SQLiteOpenHelper(
-    context.applicationContext, File(context.noBackupFilesDir, "subscriptions.db").absolutePath, null, 4
+    context.applicationContext, File(context.noBackupFilesDir, "subscriptions.db").absolutePath, null, 5
 ) {
     class State {
         @JvmField val shows = linkedMapOf<String, Podcast>()
@@ -28,7 +28,7 @@ class Library(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE podcasts(url TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, artwork TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE podcasts(url TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, artwork TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE episodes(channel TEXT NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE," +
             " audio TEXT NOT NULL, name TEXT NOT NULL, seconds INTEGER NOT NULL, published INTEGER NOT NULL," +
             " lastMs INTEGER NOT NULL DEFAULT 0, touched INTEGER NOT NULL DEFAULT 0, description TEXT NOT NULL DEFAULT ''," +
@@ -36,18 +36,21 @@ class Library(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4) { "Unsupported library version" }
+        check(oldVersion in 1..4 && newVersion == 5) { "Unsupported library version" }
         if (oldVersion < 2) db.execSQL("ALTER TABLE episodes ADD COLUMN description TEXT NOT NULL DEFAULT ''")
         if (oldVersion < 3) db.execSQL("ALTER TABLE episodes ADD COLUMN listened INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE podcasts ADD COLUMN artwork TEXT NOT NULL DEFAULT ''")
-        db.execSQL("ALTER TABLE episodes ADD COLUMN artwork TEXT NOT NULL DEFAULT ''")
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE podcasts ADD COLUMN artwork TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE episodes ADD COLUMN artwork TEXT NOT NULL DEFAULT ''")
+        }
+        db.execSQL("ALTER TABLE podcasts ADD COLUMN description TEXT NOT NULL DEFAULT ''")
     }
 
     fun load(): State {
         val db = readableDatabase
         val state = State()
         var latest = 0L
-        db.rawQuery("SELECT url,name,artwork FROM podcasts ORDER BY rowid DESC", null).use { channels ->
+        db.rawQuery("SELECT url,name,artwork,description FROM podcasts ORDER BY rowid DESC", null).use { channels ->
             while (channels.moveToNext()) {
                 val url = channels.getString(0)
                 val title = channels.getString(1)
@@ -68,7 +71,7 @@ class Library(context: Context) : SQLiteOpenHelper(
                         }
                     }
                 }
-                state.shows[url] = Podcast(url, title, entries, channels.getString(2))
+                state.shows[url] = Podcast(url, title, entries, channels.getString(2), channels.getString(3))
                 state.feed.addAll(entries)
             }
         }
@@ -100,6 +103,7 @@ class Library(context: Context) : SQLiteOpenHelper(
             val row = ContentValues().apply {
                 put("name", show.title)
                 put("artwork", Link.artworkOrEmpty(show.artwork))
+                if (!refresh || show.description.isNotBlank()) put("description", show.description.take(12_000))
             }
             if (refresh) {
                 db.update("podcasts", row, "url=?", where)
@@ -109,9 +113,10 @@ class Library(context: Context) : SQLiteOpenHelper(
                 db.insertOrThrow("podcasts", null, row)
             }
             val newAudio = show.episodes.mapTo(hashSetOf()) { it.audio }
-            val retained = if (refresh) previous.values.map { it.episode }.filter {
-                it.audio !in newAudio && keepOffline(it)
-            } else emptyList()
+            val retained = if (refresh) previous.values.filter {
+                it.episode.audio !in newAudio &&
+                    (it.position > 0 || it.touched > 0 || it.listened != 0 || keepOffline(it.episode))
+            }.map { it.episode } else emptyList()
             for (episode in show.episodes + retained) {
                 row.clear()
                 row.put("channel", show.source)

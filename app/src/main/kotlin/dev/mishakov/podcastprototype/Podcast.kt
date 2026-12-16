@@ -7,8 +7,10 @@ class Podcast(
     @JvmField val source: String,
     @JvmField val title: String,
     items: List<Episode>,
-    @JvmField val artwork: String
+    @JvmField val artwork: String,
+    @JvmField val description: String
 ) {
+    constructor(source: String, title: String, items: List<Episode>, artwork: String) : this(source, title, items, artwork, "")
     // The in-place upgrade probe runs this constructor in the historical APK.
     constructor(source: String, title: String, items: List<Episode>) : this(source, title, items, "")
 

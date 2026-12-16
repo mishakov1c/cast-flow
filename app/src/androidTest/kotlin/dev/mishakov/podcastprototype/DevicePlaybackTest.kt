@@ -55,10 +55,14 @@ class DevicePlaybackTest {
                 val root = requireNotNull(app.findViewById<View>(android.R.id.content))
                 assertTrue(app.library.shows.isEmpty())
                 assertFalse(app.player.playing)
-                views(root).filterIsInstance<EditText>().single().setText("http://example.invalid/feed")
-                val button = views(root).filterIsInstance<TextView>().first { it.text.toString() == "Добавить подкаст" }
+                assertTrue(views(root).first { it.contentDescription == "Добавить подкаст" }.performClick())
+                val sheet = android.view.inspector.WindowInspector.getGlobalWindowViews().first {
+                    views(it).filterIsInstance<EditText>().any { field -> field.hint == "https://…" }
+                }
+                views(sheet).filterIsInstance<EditText>().single().setText("http://example.invalid/feed")
+                val button = views(sheet).filterIsInstance<TextView>().first { it.text.toString() == "Добавить подкаст" }
                 assertTrue(button.performClick())
-                assertTrue(views(root).filterIsInstance<TextView>().any {
+                assertTrue(views(sheet).filterIsInstance<TextView>().any {
                     it.visibility == View.VISIBLE && it.text.toString() == Problem.LINK
                 })
                 assertTrue(app.library.shows.isEmpty())
@@ -272,7 +276,7 @@ class DevicePlaybackTest {
                 await("Library did not open") { it.ready }
                 scenario.onActivity { app ->
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-                    assertTrue(views(root).any { it.contentDescription == "О приложении" })
+                    assertTrue(views(root).any { it.contentDescription == "Настройки" })
                     assertFalse(app.player.playing)
                     app.requestDownload(episode, fixture)
                     app.requestDownload(episode, fixture)

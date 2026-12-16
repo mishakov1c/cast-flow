@@ -45,7 +45,7 @@ class BetaLaunchProbe {
             val deadline = SystemClock.elapsedRealtime() + 30_000
             while (SystemClock.elapsedRealtime() < deadline) {
                 probe.runOnMainSync { observed = labels(activity.window.decorView).take(24).toList() }
-                if ("Ссылка на RSS" in observed) {
+                if ("Подписок пока нет. Добавьте подкаст по RSS." in observed) {
                     assertFalse("The prototype subscription must stay in the other app", "CI Migration" in observed)
                     return
                 }

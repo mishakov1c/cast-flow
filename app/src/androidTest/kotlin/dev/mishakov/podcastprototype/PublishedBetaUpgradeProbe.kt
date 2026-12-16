@@ -59,7 +59,7 @@ class PublishedBetaUpgradeProbe {
         val oldSchema = when (expected) {
             "0.2.0-beta.1" -> 2
             "0.2.0-beta.2" -> 3
-            "0.2.0-beta.3", "0.2.0-beta.4" -> 4
+            "0.2.0-beta.3", "0.2.0-beta.4", "0.2.0-beta.5" -> 4
             else -> error("Unexpected historical APK")
         }
         assertEquals(expected, version())
@@ -94,11 +94,11 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay() {
         enabled()
-        assertEquals("0.2.0-beta.5", version())
+        assertEquals("0.2.0-beta.6", version())
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
         assertEquals(TransferMode.READY, downloads.view(ep).mode)
-        assertEquals(4, Library(context).use { it.readableDatabase.version })
+        assertEquals(5, Library(context).use { it.readableDatabase.version })
         val savedCopy = downloads.offline(ep)
         assertNotNull(savedCopy)
         assertTrue(digest(data).contentEquals(digest(requireNotNull(savedCopy).readBytes())))

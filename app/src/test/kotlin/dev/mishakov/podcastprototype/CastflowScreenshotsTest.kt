@@ -87,7 +87,8 @@ class CastflowScreenshotsTest {
 
     private fun aboutFromToolbar(app: MainActivity): AlertDialog {
         val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-        assertTrue(descendants(root).first { it.contentDescription == "О приложении" }.performClick())
+        assertTrue(descendants(root).first { it.contentDescription == "Настройки" }.performClick())
+        assertTrue(descendants(root).first { it.contentDescription == "Проверить обновления" }.performClick())
         return requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
     }
 
@@ -115,7 +116,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.5"))
+            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.6"))
             val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             assertEquals("Проверить обновления", check.text.toString())
             assertEquals(0, app.checks.get())
@@ -242,6 +243,55 @@ class CastflowScreenshotsTest {
             assertTrue("The current tall illustration must show both full-player actions",
                 bottom.getGlobalVisibleRect(bounds) && bounds.height() == bottom.height)
             snapshot(root, "08-player-tall.png")
+        }
+    }
+
+    @Test fun compactRoutesUseLiveUiWithLocalSearchAndPersistedGrid() {
+        val context = RuntimeEnvironment.getApplication()
+        Library(context).use { store ->
+            listOf("Альфа", "Январь", "Горящий автобус и длинное название подкаста").forEachIndexed { i, title ->
+                val source = "https://example.invalid/feed$i.xml"
+                store.save(Podcast(source, title, listOf(
+                    Podcast.Episode(source, title, "Длинное название выпуска номер ${i + 1}", "https://example.invalid/a$i.mp3", 210,
+                        1_768_000_000_000L + i * 86_400_000),
+                )), false)
+            }
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val app = c.get()
+            ready(app)
+            val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+            fun click(name: String) = assertTrue(descendants(root).first { it.contentDescription == name }.performClick())
+            snapshot(root, "compact-subscriptions.png")
+            click("Сетка")
+            snapshot(root, "compact-grid.png")
+            val field = descendants(root).filterIsInstance<android.widget.EditText>().single()
+            field.setText("Январь")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNotNull(label(root, "Январь"))
+            assertNull(label(root, "Альфа"))
+            click("Январь")
+            assertNotNull(label(root, "Выпуски"))
+            snapshot(root, "compact-podcast.png")
+            click("Лента")
+            snapshot(root, "compact-feed.png")
+            assertNotNull(label(root, "Длинное название выпуска номер 1"))
+            click("Загрузки")
+            assertNotNull(label(root, "Пока нет загрузок"))
+            snapshot(root, "compact-downloads.png")
+            click("Настройки")
+            assertNotNull(label(root, "Экспорт OPML"))
+            snapshot(root, "compact-settings.png")
+            app.goBack()
+            click("Подписки")
+            assertEquals("Январь", descendants(root).filterIsInstance<android.widget.EditText>().single().text.toString())
+            click("Добавить подкаст")
+            val dialog = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+            val sheet = requireNotNull(dialog.window).decorView
+            assertNotNull(label(sheet, "Ссылка на RSS"))
+            assertNotNull(label(sheet, "Импорт OPML"))
+            dialog.dismiss()
+            assertFalse(app.adding)
         }
     }
 }

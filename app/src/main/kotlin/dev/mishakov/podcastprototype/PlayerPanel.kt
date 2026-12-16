@@ -69,23 +69,28 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
     fun small(shell: LinearLayout) {
         val bar = d.line(shell, d.box(false))
         mini = bar
-        bar.setBackgroundColor(d.tint)
-        progress = d.add(bar, ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal), ALL, 4).apply {
+        bar.setBackgroundColor(d.card)
+        progress = d.add(bar, ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal), ALL, 2).apply {
             progressTintList = ColorStateList.valueOf(d.accent)
             progressBackgroundTintList = ColorStateList.valueOf(d.outline)
         }
         val row = d.line(bar, d.box(true))
-        d.pad(row, 12, 8)
+        d.pad(row, 8, 2)
         val target = d.add(row, d.box(true), 0, AUTO, 1f)
         d.tap(target, Color.TRANSPARENT, 13, "Открыть плеер", app::fullPlayer)
-        artwork = d.add(target, d.box(false), 44, 44)
-        d.gap(target, 12)
+        artwork = d.add(target, d.box(false), 36, 36)
+        d.gap(target, 6)
         val info = d.add(target, d.box(false), 0, AUTO, 1f)
         title = d.line(info, d.title("", 15, d.text, 1))
         d.gap(info, 3)
         caption = d.line(info, d.title("", 13, d.muted, 1))
-        d.gap(row, 10)
+        d.add(row, d.action("back15", "Назад на 15 секунд", d.accent, Color.TRANSPARENT) {
+            app.seekPlayback(player.position - 15_000L)
+        }, 48, 48)
         primary = d.add(row, d.action("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), 48, 48)
+        d.add(row, d.action("ahead30", "Вперёд на 30 секунд", d.accent, Color.TRANSPARENT) {
+            app.seekPlayback(player.position + 30_000L)
+        }, 48, 48)
         status = d.line(bar, d.label("", 14, d.error))
         status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         status.setPadding(d.dp(18), 0, d.dp(18), d.dp(10))
@@ -162,7 +167,7 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         if (bound !== ep && mini != null) {
             title.text = ep.title
             artwork.removeAllViews()
-            d.add(artwork, app.episodeArtwork(ep, shown = false), 44, 44)
+            d.add(artwork, app.episodeArtwork(ep, shown = false), 36, 36)
             (artwork.parent as View).contentDescription = "Открыть плеер: " + ep.title
         }
         bound = ep

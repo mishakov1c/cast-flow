@@ -43,7 +43,7 @@ class PrototypeCompatibilityTest {
         }
         Library(app).use { db ->
             val after = db.load()
-            assertEquals(4, db.readableDatabase.version)
+            assertEquals(5, db.readableDatabase.version)
             assertEquals("Студия & тест", after.shows.getValue(Samples.FEED).title)
             assertEquals(Samples.TRACK, after.last?.audio)
             assertEquals(45_000, after.position(checkNotNull(after.last)))
@@ -70,7 +70,7 @@ class PrototypeCompatibilityTest {
         Library(app).use { db ->
             val migrated = db.load()
             val saved = checkNotNull(migrated.last)
-            assertEquals(4, db.readableDatabase.version)
+            assertEquals(5, db.readableDatabase.version)
             assertEquals("", saved.artwork)
             assertEquals("", migrated.shows.getValue(Samples.FEED).artwork)
             assertEquals(8_000, migrated.position(saved))
