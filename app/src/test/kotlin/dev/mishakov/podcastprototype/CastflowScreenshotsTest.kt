@@ -42,6 +42,50 @@ import org.robolectric.shadows.ShadowAlertDialog
 @LooperMode(LooperMode.Mode.PAUSED)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CastflowScreenshotsTest {
+    @Test fun adaptiveWaveFitsRoundAndRoundedSquareLaunchers() {
+        val context = RuntimeEnvironment.getApplication()
+        val icon = requireNotNull(context.getDrawable(R.mipmap.ic_launcher)) as android.graphics.drawable.AdaptiveIconDrawable
+        assertNotNull(icon.monochrome)
+        val foreground = requireNotNull(icon.foreground)
+        val backdrop = requireNotNull(icon.background)
+        // 108 dp canvas, 72 dp mask and a 66 dp safe zone, sampled at 3 pixels per dp.
+        val layer = Bitmap.createBitmap(324, 324, Bitmap.Config.ARGB_8888)
+        try {
+            foreground.setBounds(0, 0, 324, 324)
+            foreground.draw(Canvas(layer))
+            val peak = layer.getPixel(162, 162)
+            assertTrue(android.graphics.Color.alpha(peak) > 240)
+            assertTrue(android.graphics.Color.blue(peak) > android.graphics.Color.red(peak))
+            for (y in 0 until 324) for (x in 0 until 324) {
+                if ((x - 162) * (x - 162) + (y - 162) * (y - 162) > 99 * 99)
+                    assertTrue("Foreground clipped at $x,$y", android.graphics.Color.alpha(layer.getPixel(x, y)) < 128)
+            }
+            val preview = object : View(context) {
+                override fun onDraw(canvas: Canvas) {
+                    backgroundLayer(canvas, 12f, 108f)
+                    backgroundLayer(canvas, 252f, 50f)
+                }
+                private fun backgroundLayer(canvas: Canvas, left: Float, radius: Float) {
+                    canvas.save()
+                    canvas.translate(left, 12f)
+                    canvas.clipPath(android.graphics.Path().apply {
+                        addRoundRect(0f, 0f, 216f, 216f, radius, radius, android.graphics.Path.Direction.CW)
+                    })
+                    canvas.translate(-54f, -54f)
+                    backdrop.setBounds(0, 0, 324, 324)
+                    backdrop.draw(canvas)
+                    canvas.drawBitmap(layer, 0f, 0f, null)
+                    canvas.restore()
+                }
+            }
+            preview.layout(0, 0, 480, 240)
+            saveImage(preview, "launcher-masks.png")
+        } finally {
+            layer.recycle()
+        }
+    }
+
+
     private fun descendants(view: View): Sequence<View> = sequence {
         if (view.visibility != View.VISIBLE) return@sequence
         yield(view)

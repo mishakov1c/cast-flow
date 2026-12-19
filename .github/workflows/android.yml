@@ -286,7 +286,7 @@ jobs:
                             '09-episode-artwork-synthetic.png', '10-subscriptions-real-artwork-synthetic.png',
                             '11-timeline-row-artwork-synthetic.png', '12-podcast-row-artwork-synthetic.png',
                             'compact-subscriptions.png', 'compact-grid.png', 'compact-podcast.png',
-                            'compact-search.png', 'mini-loading.png', 'subscriptions-narrow.png',
+                            'launcher-masks.png', 'compact-search.png', 'mini-loading.png', 'subscriptions-narrow.png',
                             'compact-feed.png', 'compact-downloads.png', 'compact-settings.png', 'update-current.png'}
           assert {s.name for s in shots} == expected_shots and all(s.stat().st_size > 0 for s in shots)
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
