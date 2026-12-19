@@ -355,11 +355,18 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             d.add(bar, d.action(back, "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
             d.gap(bar, 4)
         }
-        if (name == null) {
-            d.add(bar, View(app), 0, 1, 1f)
+        if (show != null) {
+            d.add(bar, app.showArtwork(show), 42, 42)
+            d.gap(bar, 10)
+            val names = d.add(bar, d.box(false), 0, AUTO, 1f)
+            names.setPadding(0, d.dp(4), 0, d.dp(4))
+            val title = d.line(names, d.title(show.title, 17, d.text, 2))
+            if (Build.VERSION.SDK_INT >= 28) title.isAccessibilityHeading = true
+            d.gap(names, 3)
+            d.line(names, d.label(count(show.episodes.size), 13, d.muted))
         } else {
             val subscriptions = back == null && !app.timeline && !app.offlineShelf
-            val heading = d.title(name, if (back == null && app.offlineShelf) 28 else 21, d.text, 2)
+            val heading = d.title(requireNotNull(name), if (back == null && app.offlineShelf) 28 else 21, d.text, 2)
             if (subscriptions) {
                 val key = "subscriptions"
                 val field = queryInput(key, "Поиск в подписках") { filterSubscriptions?.invoke(it) }
@@ -654,25 +661,20 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     private fun details(show: Podcast) {
-        val hero = d.line(body, d.box(true))
-        d.add(hero, app.showArtwork(show), 72, 72)
-        d.gap(hero, 14)
-        val names = d.add(hero, d.box(false), 0, AUTO, 1f)
-        val title = d.line(names, d.title(show.title, 20, d.text, 4))
-        if (Build.VERSION.SDK_INT >= 28) title.isAccessibilityHeading = true
-        d.gap(names, 7)
-        d.line(names, d.label(if (show.episodes.isEmpty()) "Обновите, чтобы загрузить выпуски"
-            else count(show.episodes.size), 14, d.muted))
-        val open = d.line(body, d.label("Описание подкаста", 14, d.accent, true))
-        open.minHeight = d.dp(48)
+        val config = body.resources.configuration
+        val inline = config.screenWidthDp >= 320 && config.fontScale <= 1.3f
+        val row = if (inline) d.line(body, d.box(true)) else body
+        val heading = d.title("Выпуски", 17, d.text, 2)
+        if (inline) d.add(row, heading, 0, AUTO, 1f) else d.line(row, heading)
+        val open = d.add(row, d.label("Описание подкаста", 14, d.accent, true), AUTO, AUTO)
         open.gravity = Gravity.CENTER_VERTICAL
         d.tap(open, Color.TRANSPARENT, 8, "Описание подкаста") {
             AlertDialog.Builder(app).setTitle(show.title).setMessage(show.description.ifBlank {
                 "Описание ещё не сохранено. Оно появится после обновления RSS, если его предоставляет подкаст."
             }).setPositiveButton("Закрыть", null).show()
         }
+        if (show.episodes.isEmpty()) d.line(body, d.label("Обновите, чтобы загрузить выпуски", 14, d.muted))
         message = note()
-        d.line(body, d.title("Выпуски", 17, d.text, 2))
     }
 
     private fun opmlEntry() {
@@ -778,7 +780,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val row = d.line(body, d.box(true))
             anchors[episodeKey(ep)] = row
             d.tap(row, Color.TRANSPARENT, 8, null) { app.play(ep, downloaded) }
-            row.setPadding(d.dp(4), d.dp(5), 0, d.dp(5))
+            val inset = d.dp(if (showPodcast) 5 else 12)
+            row.setPadding(d.dp(4), inset, 0, inset)
             val showArt = app.library.shows[ep.source]?.artwork.orEmpty()
             val compactArt = downloaded || app.resources.configuration.screenWidthDp < 360
             val edge = if (compactArt) 36 else 42

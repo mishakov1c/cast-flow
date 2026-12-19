@@ -589,6 +589,20 @@ class CastflowScreenshotsTest {
             click("Сортировка выпусков по дате")
             assertNotNull(label(root, "Сначала старые"))
             click("Сортировка выпусков по дате")
+            settle()
+            val scale = Design(app)
+            val channel = requireNotNull(label(root, "Январь"))
+            val description = requireNotNull(label(root, "Описание подкаста"))
+            val heading = requireNotNull(label(root, "Выпуски"))
+            fun top(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }[1]
+            val back = descendants(root).first { it.contentDescription == "Назад" }
+            assertTrue(top(channel) in top(back)..(top(back) + back.height))
+            assertTrue(top(heading) in top(description)..(top(description) + description.height))
+            val play = descendants(root).first { it.contentDescription?.startsWith("Воспроизвести: ") == true }
+            val episodeRow = play.parent as View
+            assertEquals(scale.dp(12), episodeRow.paddingTop)
+            assertEquals(scale.dp(12), episodeRow.paddingBottom)
+            assertTrue(description.height >= scale.dp(48))
             snapshot(root, "compact-podcast.png")
             click("Лента")
             checkFilters()
