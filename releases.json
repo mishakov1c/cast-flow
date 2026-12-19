@@ -17,16 +17,16 @@
       ]
     },
     {
-      "tag_name": "v0.4.0-beta.3",
+      "tag_name": "v0.4.0-beta.4",
       "draft": false,
       "prerelease": true,
       "assets": [
         {
-          "name": "Castflow-0.4.0-beta.3.apk",
-          "browser_download_url": "https://github.com/mishakov1c/cast-flow/releases/download/v0.4.0-beta.3/Castflow-0.4.0-beta.3.apk",
+          "name": "Castflow-0.4.0-beta.4.apk",
+          "browser_download_url": "https://github.com/mishakov1c/cast-flow/releases/download/v0.4.0-beta.4/Castflow-0.4.0-beta.4.apk",
           "state": "uploaded",
           "size": 1492993,
-          "digest": "sha256:eecfe9c49a3aa0b6ef019e19c0c8e6d3d4bd366669524c4912364f18e69697d7"
+          "digest": "sha256:7f401bd79c68e9b56365bac104ab29b1dfd9884dcdeaf1c962acdfc12b9754fb"
         }
       ]
     }
