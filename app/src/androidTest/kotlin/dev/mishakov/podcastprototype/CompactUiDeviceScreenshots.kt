@@ -149,6 +149,33 @@ class CompactUiDeviceScreenshots {
                     assertTrue(!app.expanded)
                 }
                 await("Mini player did not seek -15 sec") { it.player.position in 13_000..23_000 && !it.expanded }
+                scenario.onActivity { app -> click(app, "Открыть плеер: " + seeded.first().title) }
+                shot(prefix, "full-player")
+                scenario.onActivity { app ->
+                    assertTrue(app.expanded)
+                    val all = views(app.window.decorView).toList()
+                    val art = all.filterIsInstance<Design.Artwork>().single()
+                    assertTrue(art.width >= 84 && art.width == art.height)
+                    for (name in listOf("Скорость воспроизведения:", "Описание выпуска", "Загрузка выпуска. Скачано")) {
+                        val action = all.first { it.contentDescription?.startsWith(name) == true }
+                        val bounds = Rect()
+                        assertTrue("$name clipped", action.getGlobalVisibleRect(bounds) && bounds.height() == action.height &&
+                            bounds.width() == action.width && action.height >= 48)
+                    }
+                    click(app, "Описание выпуска")
+                }
+                shot(prefix, "player-description")
+                probe.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                probe.waitForIdleSync()
+                scenario.onActivity { app ->
+                    assertTrue(app.expanded)
+                    val speed = views(app.window.decorView).first { it.contentDescription?.startsWith("Скорость воспроизведения:") == true }
+                    assertTrue(speed.performClick())
+                }
+                shot(prefix, "player-speed")
+                scenario.recreate()
+                await("Expanded player did not survive recreation") { it.ready && it.expanded && it.player.playing }
+                scenario.onActivity { click(it, "Назад") }
                 scenario.recreate()
                 await("Playback or download tab not restored") { it.ready && it.offlineShelf && seeded.first().same(it.player.episode) }
                 scenario.onActivity { app ->

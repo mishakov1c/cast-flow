@@ -135,8 +135,7 @@ class EpisodeArtworkUiTest {
             ui.fullPlayer()
             await("Expanded player did not show episode art") { pixel(root) == Color.RED }
             assertEquals(listOf(showArt, epArt), hits.toList())
-            val heading = descendants(root).filterIsInstance<TextView>()
-                .first { it.text.toString() == "Описание выпуска" }
+            val heading = descendants(root).first { it.contentDescription == "Описание выпуска" }
             assertTrue(heading.performClick())
             val dialog = ShadowAlertDialog.getLatestAlertDialog()
             val view = requireNotNull(dialog.window).decorView

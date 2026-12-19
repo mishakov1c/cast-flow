@@ -25,5 +25,8 @@ for mode in narrow wide; do
   adb shell am instrument -w -e compactVariant "$variant" -e class dev.mishakov.podcastprototype.CompactUiDeviceScreenshots "$runner" > "$dest/$mode.txt"
   grep -F 'OK (1 test)' "$dest/$mode.txt"
   adb pull "/sdcard/Android/data/$pkg/files/castflow-compact-screens/" "$dest/$mode"
-  test "$(find "$dest/$mode" -name "$mode-*.png" | wc -l)" -eq 9
+  test "$(find "$dest/$mode" -name "$mode-*.png" | wc -l)" -eq 12
+  for shot in full-player player-description player-speed; do
+    test -n "$(find "$dest/$mode" -name "$mode-*-$shot.png" -size +0c -print -quit)"
+  done
 done

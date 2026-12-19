@@ -4,6 +4,7 @@ package dev.mishakov.podcastprototype
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
 import android.media.AudioManager
@@ -137,7 +138,8 @@ open class MainActivity : Activity(), Playback.Listener {
                     // Restore selection without refreshing a feed or starting playback.
                     audio.restore(current)
                     if (channel?.let { !current.shows.containsKey(it) } == true) channel = null
-                    screen.restoreShelf()
+                    expanded = state?.getBoolean("castflow-player") == true && player.episode != null
+                    if (expanded) screen.show(0) else screen.restoreShelf()
                 }
             } catch (_: RuntimeException) {
                 post { screen.storageError(::recreate) }
@@ -149,6 +151,7 @@ open class MainActivity : Activity(), Playback.Listener {
         super.onSaveInstanceState(out)
         out.putBoolean("castflow-timeline", timeline)
         out.putBoolean("castflow-offline", offlineShelf)
+        out.putBoolean("castflow-player", expanded)
         out.putBoolean("castflow-settings", settingsOpen)
         out.putString("castflow-channel", channel)
         if (::screen.isInitialized && ready) screen.saveUiState(out)
@@ -181,6 +184,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
     override fun onDestroy() {
         disposed = true
+        playerSheet?.dismiss()
         artwork.close()
         cancel()
         audio.unwatch(this)
@@ -579,6 +583,15 @@ open class MainActivity : Activity(), Playback.Listener {
         }
     }
 
+    private var playerSheet: Dialog? = null
+
+    internal fun showPlayerSheet(dialog: Dialog) {
+        playerSheet?.dismiss()
+        playerSheet = dialog
+        dialog.setOnDismissListener { if (playerSheet === dialog) playerSheet = null }
+        dialog.show()
+    }
+
     internal fun describe(episode: Podcast.Episode) {
         val d = Design(this)
         val scroll = ScrollView(this)
@@ -593,17 +606,38 @@ open class MainActivity : Activity(), Playback.Listener {
         }
         val show = library.shows[episode.source]
         val current = show?.episodes?.firstOrNull { it.same(episode) } ?: episode
+        val details = d.box(false)
+        if (expanded) {
+            d.pad(d.line(details, d.label(episode.title, 20, d.text, true)), 24, 4)
+            d.pad(d.line(details, d.label(episode.show, 15, d.muted)), 24, 4)
+        }
         if (current.artwork.isNotEmpty() || !show?.artwork.isNullOrEmpty()) {
-            val content = d.box(false)
-            d.gap(content, 8)
-            val art = d.add(content, episodeArtwork(episode, shown = true), 108, 108)
+            d.gap(details, 8)
+            val art = d.add(details, episodeArtwork(episode, shown = true), 108, 108)
             (art.layoutParams as android.widget.LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
-            d.gap(content, 6)
-            d.line(content, copy)
-            scroll.addView(content)
-        } else scroll.addView(copy)
-        AlertDialog.Builder(this).setTitle(episode.title).setView(scroll)
-            .setPositiveButton("Закрыть", null).show()
+            d.gap(details, 6)
+        }
+        d.line(details, copy)
+        scroll.addView(details)
+        if (expanded) {
+            val content = d.box(false)
+            content.background = d.rounded(d.card, 20)
+            val header = d.line(content, d.box(true))
+            d.pad(header, 16, 8)
+            val dialog = AlertDialog.Builder(this).setView(content).create()
+            d.add(header, d.label("Описание выпуска", 18, d.text, true), 0, Design.AUTO, 1f)
+            d.add(header, d.action("down", "Закрыть", d.muted, Color.TRANSPARENT, dialog::dismiss), 48, 48)
+            d.add(content, scroll, Design.ALL, Design.AUTO, 1f)
+            dialog.window?.apply {
+                setGravity(Gravity.BOTTOM)
+                setBackgroundDrawableResource(android.R.color.transparent)
+            }
+            showPlayerSheet(dialog)
+            dialog.window?.setLayout(Design.ALL, Design.AUTO)
+        } else {
+            AlertDialog.Builder(this).setTitle(episode.title).setView(scroll)
+                .setPositiveButton("Закрыть", null).show()
+        }
     }
 
     private var updateDialog: UpdateDialog? = null

@@ -193,6 +193,22 @@ class Design(private val context: Context) {
                     canvas.drawLine(4f, y, 5f, y, pen)
                     canvas.drawLine(10f, y, if (i == 2) 16f else 21f, y, pen)
                 }
+                "speed" -> {
+                    canvas.drawArc(3f, 4f, 21f, 22f, 150f, 240f, false, pen)
+                    canvas.drawLine(4.2f, 17.5f, 19.8f, 17.5f, pen)
+                    canvas.drawLine(12f, 14f, 17f, 8f, pen)
+                    canvas.drawCircle(12f, 14f, 1f, pen)
+                }
+                "description" -> repeat(3) { i ->
+                    val y = 6f + i * 6f
+                    canvas.drawLine(4f, y, if (i == 2) 15f else 20f, y, pen)
+                }
+                "downloaded" -> {
+                    canvas.drawCircle(12f, 12f, 9.4f, pen)
+                    path.moveTo(8f, 12f)
+                    path.lineTo(11f, 15f)
+                    path.lineTo(16f, 9f)
+                }
                 "download" -> {
                     path.moveTo(12f, 3f)
                     path.lineTo(12f, 15f)
@@ -267,6 +283,7 @@ class Design(private val context: Context) {
             val heights = floatArrayOf(0.08f, 0.23f, 0.47f, 0.29f, 0.59f, 0.16f, 0.33f, 0.13f, 0.06f)
         }
 
+        internal var cornerRadiusPx: Float? = null
         private val seed = key?.hashCode() ?: 0
         private val colors = palettes[Math.floorMod(seed, palettes.size)]
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -290,7 +307,7 @@ class Design(private val context: Context) {
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             shader = LinearGradient(0f, h.toFloat(), w.toFloat(), 0f, colors[0], colors[1], Shader.TileMode.CLAMP)
             clip.rewind()
-            val radius = minOf(w, h) * 0.19f
+            val radius = cornerRadiusPx ?: (minOf(w, h) * 0.19f)
             clip.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radius, radius, Path.Direction.CW)
         }
 

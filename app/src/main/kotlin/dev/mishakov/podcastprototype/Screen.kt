@@ -121,6 +121,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private var coverScan: Runnable? = null
     private var coversForeground = false
     private var coversReady = false
+    private var playerDownload: Design.Symbol? = null
     private var panel: PlayerPanel? = null
     private var shownEpisode: Podcast.Episode? = null
     private data class Drag(val key: String)
@@ -242,8 +243,23 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val current = app.channel?.let { app.library.shows[it] }
         shownEpisode = app.player.episode
         val expanded = app.expanded && shownEpisode != null
+        playerDownload = null
+        shell.background = if (expanded) android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(d.tint, d.bg, d.bg)
+        ) else null
         when {
-            expanded -> header("Сейчас играет", "down")
+            expanded -> {
+                val episode = requireNotNull(shownEpisode)
+                val bar = d.line(shell, d.box(true))
+                d.pad(bar, 8, 3)
+                d.add(bar, d.action("down", "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
+                val heading = d.add(bar, d.title("Сейчас играет", 16, d.text, 2), 0, AUTO, 1f)
+                heading.gravity = Gravity.CENTER
+                if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+                playerDownload = d.add(bar, d.action("download", "Загрузка выпуска", d.accent, Color.TRANSPARENT) {
+                    app.episodeActions(episode)
+                }, 48, 48)
+            }
             app.settingsOpen -> header("Настройки", "back")
             current != null -> header(current.title, "back", current)
             else -> header(when {
@@ -257,21 +273,21 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         target.setOnScrollChangeListener { _, _, _, _, _ -> if (scroll === target) queueCovers() }
         target.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (scroll === target) queueCovers() }
         target.isVerticalScrollBarEnabled = false
-        body = d.box(false)
-        body.setPadding(d.dp(12), d.dp(5), d.dp(12), d.dp(12))
-        target.addView(body, FrameLayout.LayoutParams(ALL, AUTO))
         if (expanded) {
+            val episode = requireNotNull(shownEpisode)
+            target.isFillViewport = true
+            val layout = PlayerLayout(app, d, app.episodeArtwork(episode, shown = true))
+            target.addView(layout, FrameLayout.LayoutParams(ALL, AUTO))
+            body = layout.controls
             controls.large(body)
-            app.player.episode?.let { episode ->
-                d.gap(body, 12)
-                d.line(body, d.cta("Описание выпуска") { app.describe(episode) })
-                d.gap(body, 6)
-                val status = d.line(body, d.label("", 13, d.muted))
-                transfers[episodeKey(episode)] = episode to status
-                renderTransfer(episode, status)
-                d.line(body, d.cta("Загрузка выпуска") { app.episodeActions(episode) })
-            }
+            val status = d.line(body, d.label("", 13, d.muted))
+            status.gravity = Gravity.CENTER
+            transfers[episodeKey(episode)] = episode to status
+            renderTransfer(episode, status)
         } else {
+            body = d.box(false)
+            body.setPadding(d.dp(12), d.dp(5), d.dp(12), d.dp(12))
+            target.addView(body, FrameLayout.LayoutParams(ALL, AUTO))
             when {
                 app.settingsOpen -> settings()
                 current != null -> {
@@ -818,9 +834,19 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             TransferMode.READY -> if (label.tag == "offline-transfer") "" else "Скачано"
             TransferMode.FAILED -> status.reason.orEmpty().ifBlank { DOWNLOAD_STOPPED }
         }
+        playerDownload?.let { button ->
+            val icon = when (status.mode) {
+                TransferMode.READY -> "downloaded"
+                TransferMode.QUEUED, TransferMode.DOWNLOADING -> "stop"
+                TransferMode.FAILED -> "refresh"
+                TransferMode.NONE -> "download"
+            }
+            button.set(icon, if (text.isBlank()) "Загрузка выпуска" else "Загрузка выпуска. $text")
+        }
         label.setTextColor(if (status.mode == TransferMode.FAILED) d.error else d.muted)
         label.text = text
-        label.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        label.visibility = if (text.isEmpty() || (playerDownload != null && status.mode == TransferMode.READY))
+            View.GONE else View.VISIBLE
     }
 
     fun bindPlayer(structural: Boolean) {

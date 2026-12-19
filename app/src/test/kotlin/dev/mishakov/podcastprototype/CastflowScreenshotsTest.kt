@@ -242,11 +242,69 @@ class CastflowScreenshotsTest {
             app.fullPlayer()
             shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
             assertNotNull(label(root, "1,4×"))
-            val bottom = requireNotNull(label(root, "Загрузка выпуска"))
-            val bounds = Rect()
-            assertTrue("The current tall illustration must show both full-player actions",
-                bottom.getGlobalVisibleRect(bounds) && bounds.height() == bottom.height)
+            val actions = listOf("Загрузка выпуска. Скачано", "Скорость воспроизведения: 1,4×", "Описание выпуска")
+            for (action in actions) {
+                val target = descendants(root).first { it.contentDescription == action }
+                val bounds = Rect()
+                assertTrue("$action should be visible and tappable", target.isClickable && target.height >= 48 &&
+                    target.getGlobalVisibleRect(bounds) && bounds.height() == target.height)
+            }
             snapshot(root, "08-player-tall.png")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun compactCoverReservesBothTouchTargetsAndUsesThePlaybackSpeed() {
+        val context = RuntimeEnvironment.getApplication()
+        val ep = Podcast.Episode(Samples.FEED, "Город в наушниках", "Первый трамвай. Как просыпается город",
+            Samples.TRACK, 1437, 4, "Утро в депо.")
+        Library(context).use {
+            it.save(Podcast(Samples.FEED, ep.show, listOf(ep)), false)
+            it.position(ep, 12_000)
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val app = c.get()
+            ready(app)
+            app.player.setSpeed(14)
+            app.fullPlayer()
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val root = app.requireViewById<View>(android.R.id.content)
+            val cover = descendants(root).filterIsInstance<Design.Artwork>().single()
+            assertEquals(cover.width, cover.height)
+            assertTrue(cover.width in 84..300)
+            val speed = descendants(root).first { it.contentDescription == "Скорость воспроизведения: 1,4×" }
+            val about = descendants(root).first { it.contentDescription == "Описание выпуска" }
+            val bounds = Rect()
+            for (action in listOf(speed, about)) {
+                assertTrue(action.getGlobalVisibleRect(bounds))
+                assertEquals(48, bounds.height())
+                assertEquals(34, (action as ViewGroup).getChildAt(0).height)
+                assertTrue(action.width < 150)
+            }
+            assertTrue(speed.performClick())
+            val sheet = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            val controls = requireNotNull(sheet.window).decorView
+            assertEquals(android.view.Gravity.BOTTOM, requireNotNull(sheet.window).attributes.gravity and
+                android.view.Gravity.VERTICAL_GRAVITY_MASK)
+            fun change(label: String) = descendants(controls).first { it.contentDescription == label }.performClick()
+            assertTrue(change("Быстрее"))
+            assertEquals(15, app.player.speedTenths)
+            assertTrue(requireNotNull(label(controls, "2,5×")).performClick())
+            assertEquals(25, app.player.speedTenths)
+            assertFalse(descendants(controls).first { it.contentDescription == "Быстрее" }.isEnabled)
+            assertTrue(change("Медленнее"))
+            assertEquals(24, app.player.speedTenths)
+            assertTrue(requireNotNull(label(controls, "Готово")).performClick())
+            assertNotNull(label(root, "2,4×"))
+            assertTrue(about.performClick())
+            val description = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull(label(requireNotNull(description.window).decorView, ep.description))
+            description.dismiss()
+            app.goBack()
+            assertFalse(app.expanded)
+            assertTrue(ep.same(app.player.episode))
+            assertEquals(24, app.player.speedTenths)
         }
     }
 
