@@ -212,9 +212,24 @@ class BackgroundPlaybackTest {
                     controls()?.flags?.and(Notification.FLAG_FOREGROUND_SERVICE) == 0
                 }
 
-                waitFor("Paused notification did not switch to Play before resume") {
-                    controls()?.actions?.map { it.title.toString() } ==
-                        listOf("Назад на 15 секунд", "Воспроизвести", "Вперёд на 30 секунд")
+                try {
+                    waitFor("Paused notification did not switch to Play before resume") {
+                        controls()?.actions?.map { it.title.toString() } ==
+                            listOf("Назад на 15 секунд", "Воспроизвести", "Вперёд на 30 секунд")
+                    }
+                } catch (failure: AssertionError) {
+                    val notice = controls()
+                    val actions = notice?.actions?.map { "${it.title}#${it.actionIntent.creatorPackage}" }
+                    val state = controller.playbackState
+                    var runtimeState = ""
+                    onMain {
+                        runtimeState = "playing=${it.player.playing},loading=${it.player.loading},pending=${it.pending}"
+                    }
+                    throw AssertionError(
+                        "Paused controls: flags=${notice?.flags}; actions=$actions; " +
+                            "sessionState=${state?.state}; sessionActions=${state?.actions}; $runtimeState",
+                        failure
+                    )
                 }
                 assertTrue(controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN,
                     KeyEvent.KEYCODE_MEDIA_PLAY, 0)))

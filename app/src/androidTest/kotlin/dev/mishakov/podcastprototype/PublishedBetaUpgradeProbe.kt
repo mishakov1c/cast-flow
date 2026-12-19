@@ -60,6 +60,7 @@ class PublishedBetaUpgradeProbe {
             "0.2.0-beta.1" -> 2
             "0.2.0-beta.2" -> 3
             "0.2.0-beta.3", "0.2.0-beta.4", "0.2.0-beta.5" -> 4
+            "0.2.0-beta.6" -> 5
             else -> error("Unexpected historical APK")
         }
         assertEquals(expected, version())
