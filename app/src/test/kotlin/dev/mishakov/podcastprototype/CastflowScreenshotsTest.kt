@@ -162,7 +162,7 @@ class CastflowScreenshotsTest {
     }
 
     @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
-        val version = "0.2.0-beta.10"
+        val version = "0.3.0-beta.2"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { url ->
@@ -173,7 +173,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.2.0-beta.9 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.3.0-beta.1 · Бета-канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
@@ -234,7 +234,7 @@ class CastflowScreenshotsTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.2.0-beta.9"))) }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0-beta.1"))) }
             val reopened = aboutFromToolbar(app)
             awaitStatus { message(reopened) == "Установлена последняя версия" }
             val window = requireNotNull(reopened.window)
