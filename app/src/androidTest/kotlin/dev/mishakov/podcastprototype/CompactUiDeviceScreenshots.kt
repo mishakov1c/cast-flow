@@ -149,7 +149,15 @@ class CompactUiDeviceScreenshots {
                     assertTrue(!app.expanded)
                 }
                 await("Mini player did not seek -15 sec") { it.player.position in 13_000..23_000 && !it.expanded }
-                scenario.onActivity { app -> click(app, "Открыть плеер: " + seeded.first().title) }
+                scenario.onActivity { click(it, "Лента") }
+                probe.waitForIdleSync()
+                fun feedScroll(app: MainActivity) = views(app.window.decorView).filterIsInstance<ScrollView>().first()
+                scenario.onActivity { app ->
+                    val feed = feedScroll(app)
+                    feed.scrollTo(0, 120)
+                    assertEquals(120, feed.scrollY)
+                    click(app, "Открыть плеер: " + seeded.first().title)
+                }
                 shot(prefix, "full-player")
                 scenario.onActivity { app ->
                     assertTrue(app.expanded)
@@ -176,6 +184,10 @@ class CompactUiDeviceScreenshots {
                 scenario.recreate()
                 await("Expanded player did not survive recreation") { it.ready && it.expanded && it.player.playing }
                 scenario.onActivity { click(it, "Назад") }
+                await("Feed position lost after closing the restored player") {
+                    it.timeline && !it.expanded && feedScroll(it).scrollY == 120
+                }
+                scenario.onActivity { click(it, "Загрузки") }
                 scenario.recreate()
                 await("Playback or download tab not restored") { it.ready && it.offlineShelf && seeded.first().same(it.player.episode) }
                 scenario.onActivity { app ->

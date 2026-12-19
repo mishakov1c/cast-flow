@@ -308,6 +308,40 @@ class CastflowScreenshotsTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-mdpi")
+    fun landscapeCoverUsesTheSpaceBesideLongTitles() {
+        val ep = Podcast.Episode(Samples.FEED, "Город в наушниках", "Длинный заголовок выпуска ".repeat(8),
+            Samples.TRACK, 1437, 4, "Описание")
+        Library(RuntimeEnvironment.getApplication()).use {
+            it.save(Podcast(Samples.FEED, ep.show, listOf(ep)), false)
+            it.position(ep, 12_000)
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val app = c.get()
+            ready(app)
+            app.fullPlayer()
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val root = app.requireViewById<View>(android.R.id.content)
+            val cover = descendants(root).filterIsInstance<Design.Artwork>().single()
+            val title = requireNotNull(label(root, ep.title))
+            val artRect = Rect()
+            val textRect = Rect()
+            assertTrue(cover.getGlobalVisibleRect(artRect))
+            assertTrue(title.getGlobalVisibleRect(textRect))
+            assertTrue(artRect.right <= textRect.left)
+            assertEquals(cover.width, cover.height)
+            val about = descendants(root).first { it.contentDescription == "Описание выпуска" }
+            val bounds = Rect()
+            assertTrue(about.getGlobalVisibleRect(bounds))
+            assertEquals(about.height, bounds.height())
+            assertTrue(about.performClick())
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull(label(requireNotNull(dialog.window).decorView, ep.title))
+            dialog.dismiss()
+        }
+    }
+
     @Test fun compactRoutesUseLiveUiWithLocalSearchAndPersistedGrid() {
         val context = RuntimeEnvironment.getApplication()
         Library(context).use { store ->

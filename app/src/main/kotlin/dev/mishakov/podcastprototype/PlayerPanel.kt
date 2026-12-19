@@ -2,13 +2,14 @@
 package dev.mishakov.podcastprototype
 
 import android.app.Dialog
-import android.widget.ScrollView
+import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import dev.mishakov.podcastprototype.Design.Companion.ALL
@@ -18,8 +19,10 @@ import kotlin.math.roundToInt
 
 /** ScrollView measures the minimum first, then offers the full viewport if it fits.
  * Keep controls at their natural text size and spend spare space on a square cover. */
-internal class PlayerLayout(app: MainActivity, private val d: Design, private val cover: Design.Artwork) :
-    LinearLayout(app) {
+internal class PlayerLayout(context: Context, private val d: Design, private val cover: Design.Artwork) :
+    LinearLayout(context) {
+    constructor(context: Context) : this(context, Design(context), Design.Artwork(context))
+
     val controls = d.box(false)
     private val sideBySide = resources.configuration.let {
         it.screenWidthDp >= 520 && it.screenWidthDp > it.screenHeightDp
@@ -29,7 +32,7 @@ internal class PlayerLayout(app: MainActivity, private val d: Design, private va
         orientation = if (sideBySide) HORIZONTAL else VERTICAL
         gravity = Gravity.CENTER
         val narrow = resources.configuration.screenWidthDp <= 350
-        d.pad(this, if (narrow) 16 else 22, 10)
+        d.pad(this, if (narrow) 16 else 22, if (sideBySide) 4 else 10)
         cover.cornerRadiusPx = d.dp(16).toFloat()
         d.add(this, cover, 84, 84)
         d.gap(this, if (sideBySide) 20 else 16)
@@ -206,10 +209,14 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
 
     fun large(body: LinearLayout) {
         val ep = player.episode ?: return
-        title = d.line(body, d.title(ep.title, 23, d.text, 3))
-        d.gap(body, 5)
-        caption = d.line(body, d.title(ep.show, 15, d.muted, 2))
-        caption.typeface = android.graphics.Typeface.DEFAULT
+        val config = app.resources.configuration
+        val short = config.screenHeightDp < 440
+        title = d.line(body, d.title(ep.title, if (short) 18 else 23, d.text, if (short) 2 else 3))
+        d.gap(body, if (short) 3 else 5)
+        caption = d.line(body, d.label(ep.show, if (short) 14 else 15, d.muted)).apply {
+            maxLines = if (short) 1 else 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         val slider = d.add(body, SeekBar(app), ALL, 48)
         seek = slider
         slider.contentDescription = "Позиция воспроизведения"
@@ -237,21 +244,21 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         d.pad(time, 14, 0)
         elapsed = d.add(time, d.label("0:00", 13, d.text, true), 0, AUTO, 1f)
         length = d.add(time, d.label("", 13, d.muted), AUTO, AUTO)
-        d.gap(body, 10)
+        d.gap(body, if (short) 3 else 10)
         val controls = d.line(body, d.box(true))
         controls.gravity = Gravity.CENTER
         back = d.add(controls, d.action("back15", "Назад на 15 секунд", d.text, Color.TRANSPARENT) {
             app.seekPlayback(player.position - 15_000L)
         }, 56, 56)
-        val spacing = if (app.resources.configuration.screenWidthDp <= 350) 24 else 30
+        val diameter = if (short) 56 else 74
+        val spacing = if (config.screenWidthDp <= 350) 24 else 30
         d.gap(controls, spacing)
-        primary = d.add(controls, d.action("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), 74, 74)
+        primary = d.add(controls, d.action("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), diameter, diameter)
         d.gap(controls, spacing)
         ahead = d.add(controls, d.action("ahead30", "Вперёд на 30 секунд", d.text, Color.TRANSPARENT) {
             app.seekPlayback(player.position + 30_000L)
         }, 56, 56)
-        d.gap(body, 12)
-        val config = app.resources.configuration
+        d.gap(body, if (short) 3 else 12)
         val horizontal = config.fontScale <= 1.5f && config.screenWidthDp >= 310
         val tools = d.line(body, d.box(horizontal))
         tools.gravity = Gravity.CENTER

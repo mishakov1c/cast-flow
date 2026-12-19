@@ -70,7 +70,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
     private var deferredAnchor: Anchor? = null
     fun saveUiState(out: Bundle) {
-        if (!app.expanded && !app.adding && !app.settingsOpen) shelfPositions[routeKey()] = anchor()
+        if (app.expanded) {
+            history.peekFirst()?.let { shelfPositions[routeKey()] = it }
+        } else if (!app.adding && !app.settingsOpen) shelfPositions[routeKey()] = anchor()
         out.putBundle("compact-positions", Bundle().apply {
             shelfPositions.entries.toList().takeLast(50).forEach { (k, a) ->
                 putBundle(k, Bundle().apply {
@@ -98,6 +100,11 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
 
     fun rememberShelf() {
         if (app.channel == null && !app.expanded && !app.adding) shelfPositions[routeKey()] = anchor()
+    }
+
+    fun restorePlayer() {
+        shelfPositions[routeKey()]?.let { history.push(it) }
+        show(0)
     }
 
     fun restoreShelf() {

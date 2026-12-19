@@ -139,7 +139,7 @@ open class MainActivity : Activity(), Playback.Listener {
                     audio.restore(current)
                     if (channel?.let { !current.shows.containsKey(it) } == true) channel = null
                     expanded = state?.getBoolean("castflow-player") == true && player.episode != null
-                    if (expanded) screen.show(0) else screen.restoreShelf()
+                    if (expanded) screen.restorePlayer() else screen.restoreShelf()
                 }
             } catch (_: RuntimeException) {
                 post { screen.storageError(::recreate) }
