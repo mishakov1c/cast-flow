@@ -56,83 +56,91 @@ class PublishedBetaUpgradeProbe {
     @Test fun installNextVerifiedFixture() {
         enabled()
         check(version() == "0.2.0-beta.8")
-        val automation = instrumentation.uiAutomation
-        val bytes = ParcelFileDescriptor.AutoCloseInputStream(
-            automation.executeShellCommand("cat /data/local/tmp/castflow-next.apk")
-        ).use { it.readBytes() }
-        check(bytes.size > 500000)
-        val hash = digest(bytes).joinToString("") { "%02x".format(it) }
-        val next = "0.2.1-beta.1"
-        val url = "${UpdateCheck.RELEASES}/download/v$next/Castflow-$next.apk"
-        val apk = UpdateCheck.Apk(next, "v$next", url, bytes.size.toLong(), hash)
-        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
-        val scenario = ActivityScenario.launch(MainActivity::class.java)
-        scenario.onActivity { activity ->
-            val dialog = UpdateDialog(activity, activity.currentVersion(), pool, {
-                UpdateCheck.Result.Available(next, "${UpdateCheck.RELEASES}/tag/v$next", apk)
-            }, { release, progress ->
-                ApkUpdate.download(context, release, progress) {
-                    object : HttpURLConnection(it) {
-                        override fun getResponseCode() = 200
-                        override fun getContentLengthLong() = bytes.size.toLong()
-                        override fun getInputStream() = ByteArrayInputStream(bytes)
-                        override fun connect() = Unit
-                        override fun disconnect() = Unit
-                        override fun usingProxy() = false
+        InstallerExercise().run()
+    }
+
+    // JUnit enumerates every method, including synthetic lambda signatures, on
+    // old APKs. Isolate references to beta.8-only classes from the migration tests.
+    private inner class InstallerExercise {
+        fun run() {
+            val automation = instrumentation.uiAutomation
+            val bytes = ParcelFileDescriptor.AutoCloseInputStream(
+                automation.executeShellCommand("cat /data/local/tmp/castflow-next.apk")
+            ).use { it.readBytes() }
+            check(bytes.size > 500000)
+            val hash = digest(bytes).joinToString("") { "%02x".format(it) }
+            val next = "0.2.1-beta.1"
+            val url = "${UpdateCheck.RELEASES}/download/v$next/Castflow-$next.apk"
+            val apk = UpdateCheck.Apk(next, "v$next", url, bytes.size.toLong(), hash)
+            val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val scenario = ActivityScenario.launch(MainActivity::class.java)
+            scenario.onActivity { activity ->
+                val dialog = UpdateDialog(activity, activity.currentVersion(), pool, {
+                    UpdateCheck.Result.Available(next, "${UpdateCheck.RELEASES}/tag/v$next", apk)
+                }, { release, progress ->
+                    ApkUpdate.download(context, release, progress) {
+                        object : HttpURLConnection(it) {
+                            override fun getResponseCode() = 200
+                            override fun getContentLengthLong() = bytes.size.toLong()
+                            override fun getInputStream() = ByteArrayInputStream(bytes)
+                            override fun connect() = Unit
+                            override fun disconnect() = Unit
+                            override fun usingProxy() = false
+                        }
                     }
+                }, {})
+                MainActivity::class.java.getDeclaredField("updateDialog").apply {
+                    isAccessible = true
+                    set(activity, dialog)
                 }
-            }, {})
-            MainActivity::class.java.getDeclaredField("updateDialog").apply {
-                isAccessible = true
-                set(activity, dialog)
+                dialog.show()
             }
-            dialog.show()
-        }
-        fun find(node: android.view.accessibility.AccessibilityNodeInfo,
-                 text: String): android.view.accessibility.AccessibilityNodeInfo? {
-            if (node.isVisibleToUser && node.isEnabled &&
-                (if (text == "switch") node.isCheckable && !node.isChecked
-                 else node.text?.toString()?.equals(text, ignoreCase = true) == true)) return node
-            for (index in 0 until node.childCount) {
-                val child = node.getChild(index) ?: continue
-                find(child, text)?.let { return it }
+            fun find(node: android.view.accessibility.AccessibilityNodeInfo,
+                     text: String): android.view.accessibility.AccessibilityNodeInfo? {
+                if (node.isVisibleToUser && node.isEnabled &&
+                    (if (text == "switch") node.isCheckable && !node.isChecked
+                     else node.text?.toString()?.equals(text, ignoreCase = true) == true)) return node
+                for (index in 0 until node.childCount) {
+                    val child = node.getChild(index) ?: continue
+                    find(child, text)?.let { return it }
+                }
+                return null
             }
-            return null
-        }
-        fun click(owner: String, label: String) {
-            val end = SystemClock.elapsedRealtime() + 15_000
-            while (SystemClock.elapsedRealtime() < end) {
-                SystemClock.sleep(300)
-                val root = automation.rootInActiveWindow ?: continue
-                if (root.packageName?.toString() != owner) continue
-                var target = find(root, label) ?: continue
-                while (!target.isClickable && target.parent != null) target = target.parent ?: break
-                if (target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
+            fun click(owner: String, label: String) {
+                val end = SystemClock.elapsedRealtime() + 15_000
+                while (SystemClock.elapsedRealtime() < end) {
+                    SystemClock.sleep(300)
+                    val root = automation.rootInActiveWindow ?: continue
+                    if (root.packageName?.toString() != owner) continue
+                    var target = find(root, label) ?: continue
+                    while (!target.isClickable && target.parent != null) target = target.parent ?: break
+                    if (target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
+                }
+                error("Missing $label on $owner, active=" + automation.rootInActiveWindow?.packageName)
             }
-            error("Missing $label on $owner, active=" + automation.rootInActiveWindow?.packageName)
+            val pkg = context.packageName
+            check(!ApkUpdate.allowed(context))
+            click(pkg, "Скачать APK")
+            click(pkg, "Настройки")
+            fun back() {
+                SystemClock.sleep(1500)
+                check(automation.rootInActiveWindow?.packageName?.toString() == "com.android.settings")
+                check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+            }
+            back()
+            click(pkg, "Настройки")
+            click("com.android.settings", "switch")
+            back()
+            click(pkg, "Установить")
+            click("com.android.packageinstaller", "Cancel")
+            click(pkg, "Установить")
+            instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream",
+                "\nAC010 verified download, permission refusal and grant, installer cancel, retry\n") })
+            click("com.android.packageinstaller", "Update")
+            // Replacing this package stops this instrumentation. The outer gate checks versionCode.
+            SystemClock.sleep(20000)
+            fail("The installer did not replace the candidate")
         }
-        val pkg = context.packageName
-        check(!ApkUpdate.allowed(context))
-        click(pkg, "Скачать APK")
-        click(pkg, "Настройки")
-        fun back() {
-            SystemClock.sleep(1500)
-            check(automation.rootInActiveWindow?.packageName?.toString() == "com.android.settings")
-            check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-        }
-        back()
-        click(pkg, "Настройки")
-        click("com.android.settings", "switch")
-        back()
-        click(pkg, "Установить")
-        click("com.android.packageinstaller", "Cancel")
-        click(pkg, "Установить")
-        instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream",
-            "\nAC010 verified download, permission refusal and grant, installer cancel, retry\n") })
-        click("com.android.packageinstaller", "Update")
-        // Replacing this package stops this instrumentation. The outer gate checks versionCode.
-        SystemClock.sleep(20000)
-        fail("The installer did not replace the candidate")
     }
 
     @Test fun prepareOnActualPreviousBeta() {

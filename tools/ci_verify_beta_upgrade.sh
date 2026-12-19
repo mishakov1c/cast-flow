@@ -225,6 +225,6 @@ adb uninstall "$beta" >/dev/null
 adb shell pm path "$package" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS standalone debug prototype retained its independent v1 fixture after all six beta upgrades.'
+echo 'PASS standalone debug prototype retained its independent v1 fixture after all seven beta upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null
