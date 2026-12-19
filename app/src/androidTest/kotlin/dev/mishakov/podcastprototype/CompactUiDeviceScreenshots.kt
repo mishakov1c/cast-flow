@@ -61,7 +61,7 @@ class CompactUiDeviceScreenshots {
         Library(context).use { db ->
             assertTrue("Screenshot lab must start without a user library", db.load().shows.isEmpty())
             sources.forEachIndexed { i, source ->
-                val title = "Подкаст $i — длинное название из нескольких слов"
+                val title = if (i == 1) "Январь" else "Подкаст $i — длинное название из нескольких слов"
                 db.save(Podcast(source, title, List(6) { n ->
                     Podcast.Episode(source, title, "Выпуск $n — проверяем длинные названия на экране",
                         "https://example.invalid/compact-$i-$n.mp3", 2543, 1_768_000_000_000L + 86400000L * n,
@@ -112,7 +112,13 @@ class CompactUiDeviceScreenshots {
                 shot(prefix, "subscriptions")
                 scenario.onActivity { click(it, "Сетка") }
                 shot(prefix, "grid")
-                scenario.onActivity { click(it, it.library.shows.getValue(sources.last()).title) }
+                scenario.onActivity { app ->
+                    val covers = views(app.window.decorView).filterIsInstance<Design.Artwork>().toList()
+                    assertEquals(3, covers.size)
+                    val firstRow = covers.take(if (prefix.startsWith("narrow")) 2 else 3)
+                    assertEquals(1, firstRow.map { IntArray(2).also(it::getLocationOnScreen)[1] }.distinct().size)
+                    click(app, app.library.shows.getValue(sources.last()).title)
+                }
                 shot(prefix, "podcast")
                 scenario.onActivity { app ->
                     val scroll = views(app.window.decorView).filterIsInstance<ScrollView>().first()

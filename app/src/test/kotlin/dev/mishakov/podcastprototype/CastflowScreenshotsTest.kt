@@ -496,8 +496,8 @@ class CastflowScreenshotsTest {
             assertEquals(1, descendants(root).count { it.contentDescription == "Скачано" })
             assertEquals(1, descendants(root).count { it.contentDescription == "Доступно для скачивания" })
             shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
-            assertFeedMarker(root, first.title, "23:57", "Скачано")
-            assertFeedMarker(root, second.title, "33:00", "Доступно для скачивания")
+            assertEpisodeMarker(root, first.title, "23:57", "Скачано")
+            assertEpisodeMarker(root, second.title, "33:00", "Доступно для скачивания")
             saveImage(root, "feed-status-both.png")
             assertTrue(descendants(root).single { it.contentDescription == "Действия выпуска: " + first.title }.performClick())
             val menu = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
@@ -507,10 +507,16 @@ class CastflowScreenshotsTest {
             assertTrue(actionsMenu.single { it.contentDescription == EpisodeShare.LABEL }.isClickable)
             assertTrue(actionsMenu.single { it.contentDescription == "Отметить прослушанным" }.isClickable)
             menu.dismiss()
+            app.section(false)
+            app.details(app.library.shows.getValue(source))
+            shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
+            assertEpisodeMarker(root, first.title, "23:57", "Скачано")
+            assertEpisodeMarker(root, second.title, "33:00", "Доступно для скачивания")
+            saveImage(root, "podcast-status-both.png")
         }
     }
 
-    private fun assertFeedMarker(root: View, title: String, text: String, status: String) {
+    private fun assertEpisodeMarker(root: View, title: String, text: String, status: String) {
         val menu = descendants(root).single { it.contentDescription == "Действия выпуска: $title" }
         val row = menu.parent as ViewGroup
         val play = descendants(row).single {
@@ -556,15 +562,29 @@ class CastflowScreenshotsTest {
                 shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
                 val root = requireNotNull(app.findViewById<View>(android.R.id.content))
                 val status = "Доступно для скачивания"
-                assertFeedMarker(root, longEpisode.title, "2:38:18", status)
-                assertFeedMarker(root, noDate.title, "10:04", status)
+                assertEpisodeMarker(root, longEpisode.title, "2:38:18", status)
+                assertEpisodeMarker(root, noDate.title, "10:04", status)
                 val day = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.forLanguageTag("ru")).format(date)
-                assertFeedMarker(root, noLength.title, day, status)
+                assertEpisodeMarker(root, noLength.title, day, status)
                 val duration = requireNotNull(label(root, "2:38:18"))
                 val row = descendants(root).single { it.contentDescription == "Воспроизвести: " + longEpisode.title }.parent as View
                 val stamp = requireNotNull(label(row, day))
                 fun top(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }[1]
                 assertTrue(top(stamp) + stamp.height <= top(duration))
+                fun checkTabs(selected: String) {
+                    for (name in listOf("Подписки", "Лента", "Загрузки")) {
+                        val tab = descendants(root).single { it.contentDescription == name }
+                        assertTrue(tab.isClickable && tab.isFocusable)
+                        assertEquals(name == selected, tab.isSelected)
+                        assertTrue(tab.width >= Design(app).dp(48) && tab.height >= Design(app).dp(48))
+                        val caption = requireNotNull(label(tab, name))
+                        assertEquals(1, caption.lineCount)
+                        assertEquals(0, requireNotNull(caption.layout).getEllipsisCount(0))
+                        assertTrue(caption.left >= 0 && caption.right <= tab.width)
+                        assertEquals(Design(app).label(name, 13, Design(app).text).textSize, caption.textSize, 0.01f)
+                    }
+                }
+                checkTabs("Лента")
                 saveImage(root, "feed-status-large.png")
 
                 val other = app.library.feed.first { !it.same(app.player.episode) }
@@ -601,6 +621,17 @@ class CastflowScreenshotsTest {
                 app.goBack()
                 assertTrue(app.timeline && app.preview == null)
                 assertTrue(app.player.episode === previous && !app.player.playing && !app.player.loading)
+                app.section(false)
+                app.details(app.library.shows.getValue(source))
+                shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
+                checkTabs("Подписки")
+                assertEpisodeMarker(root, longEpisode.title, "2:38:18", status)
+                assertEpisodeMarker(root, noDate.title, "10:04", status)
+                assertEpisodeMarker(root, noLength.title, day, status)
+                saveImage(root, "podcast-status-large.png")
+                app.downloaded()
+                shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
+                checkTabs("Загрузки")
             }
         } finally { RuntimeEnvironment.setFontScale(1f) }
     }
@@ -735,6 +766,11 @@ class CastflowScreenshotsTest {
             snapshot(root, "compact-subscriptions.png")
             click("Сетка")
             snapshot(root, "compact-grid.png")
+            val covers = descendants(root).filterIsInstance<Design.Artwork>().toList()
+            assertEquals(3, covers.size)
+            assertEquals(1, covers.map { IntArray(2).also(it::getLocationOnScreen)[1] }.distinct().size)
+            assertEquals(1, requireNotNull(label(root, "Январь")).lineCount)
+            assertEquals(2, requireNotNull(label(root, "Горящий автобус и длинное название подкаста")).lineCount)
             fun editors() = descendants(root).filterIsInstance<android.widget.EditText>()
             fun settle() = shadowOf(Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS)
             fun rowY() = IntArray(2).also { requireNotNull(label(root, "Январь")).getLocationOnScreen(it) }[1]

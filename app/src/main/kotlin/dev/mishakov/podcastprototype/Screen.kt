@@ -660,6 +660,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                     val cols = (app.resources.configuration.screenWidthDp / 126).coerceIn(2, 6)
                     for (group in shows.chunked(cols)) {
                         val row = d.line(body, d.box(true))
+                        row.gravity = Gravity.TOP or Gravity.START
                         for (show in group) {
                             val tile = d.add(row, d.box(false), 0, AUTO, 1f)
                             anchors[show.source] = tile
@@ -667,7 +668,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                             d.pad(tile, 6, 6)
                             d.tap(tile, Color.TRANSPARENT, 8, show.title) { app.details(show) }
                             d.add(tile, rowCover(Design.Artwork(app, show.title, false), "", show.artwork, true), ALL, edge)
-                            d.line(tile, d.title(show.title, 14, d.text, 2))
+                            d.line(tile, d.title(show.title, 14, d.text, 2)).minLines = 2
                         }
                         repeat(cols - group.size) { d.add(row, View(app), 0, 1, 1f) }
                     }
@@ -824,8 +825,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         else DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru")).format(it)
     } ?: "Дата не указана"
 
-    // In the feed, wrap the duration and its status together below the date when space is tight.
-    private fun feedMetadata(day: String, duration: String, marker: Design.Symbol): LinearLayout {
+    // Keep duration and status together in both the feed and the podcast's episode list.
+    private fun episodeMetadata(day: String, duration: String, marker: Design.Symbol): LinearLayout {
         val tail = d.box(true)
         val text = duration.ifEmpty { day }
         if (text.isNotEmpty()) d.add(tail, d.label(text, 13, d.muted), AUTO, AUTO, 1f)
@@ -902,14 +903,12 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val length = if (ep.seconds <= 0) "" else PlayerPanel.clock(ep.seconds * 1000)
             val meta = listOf(day, length).filter { it.isNotEmpty() }.joinToString("   ·   ")
             val marker = if (!downloaded) d.symbol("available", d.downloadInk) else null
-            if (feed && marker != null) {
+            if (marker != null) {
                 d.gap(labels, 5)
-                d.add(labels, feedMetadata(day, length, marker), AUTO, AUTO)
-            } else if (meta.isNotEmpty() || marker != null) {
+                d.add(labels, episodeMetadata(day, length, marker), AUTO, AUTO)
+            } else if (meta.isNotEmpty()) {
                 d.gap(labels, 5)
-                val details = d.line(labels, d.box(true))
-                if (meta.isNotEmpty()) d.add(details, d.label(meta, 13, d.muted), 0, AUTO, 1f)
-                if (marker != null) d.add(details, marker, 21, 21)
+                d.line(labels, d.label(meta, 13, d.muted))
             }
             if (listened) {
                 d.gap(labels, 4)
@@ -982,14 +981,17 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private fun navigation() {
         val nav = d.line(shell, d.box(true))
         nav.setBackgroundColor(d.card)
-        d.pad(nav, 10, 2)
+        // With large text give each tab its label width first, then share the remaining space.
+        val largeText = app.resources.configuration.fontScale > 1.3f
+        d.pad(nav, if (largeText) 2 else 10, 2)
         val labels = arrayOf("Подписки", "Лента", "Загрузки")
         val glyphs = arrayOf("subscriptions", "feed", "download")
         val selected = if (app.offlineShelf) 2 else if (app.timeline) 1 else 0
         for (i in labels.indices) {
             val active = i == selected
             val name = labels[i]
-            val tab = d.add(nav, d.box(false), 0, AUTO, 1f)
+            val tab = d.add(nav, d.box(false), if (largeText) AUTO else 0, AUTO, 1f)
+            tab.minimumWidth = d.dp(48)
             d.tap(tab, Color.TRANSPARENT, 22, name) {
                 if (i == 2) app.downloaded() else app.section(i == 1)
             }
