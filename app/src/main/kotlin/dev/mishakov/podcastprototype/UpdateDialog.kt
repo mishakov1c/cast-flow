@@ -24,6 +24,8 @@ internal class UpdateDialog(
     private val download: (UpdateCheck.Apk, (Int) -> Unit) -> File,
     closed: (UpdateDialog) -> Unit,
 ) {
+    private val preferences = UpdatePreferences(activity)
+    private val includeBeta = preferences.includeBeta
     private var job: Future<*>? = null
     private var generation = 0
     private var external = 0
@@ -52,7 +54,7 @@ internal class UpdateDialog(
         messageView.id = android.R.id.message
         messageView.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         d.gap(labels, 4)
-        val channel = if ("-beta." in version) "Бета-канал" else "Стабильный канал"
+        val channel = if (includeBeta) "Бета-канал" else "Стабильный канал"
         d.line(labels, d.label("Castflow $version · $channel", 15, d.muted))
         d.gap(card, 12)
         d.line(card, actions)
@@ -91,6 +93,7 @@ internal class UpdateDialog(
 
     private fun cancel() {
         generation++
+        ready = null
         job?.cancel(true)
         job = null
     }
@@ -118,11 +121,13 @@ internal class UpdateDialog(
                 if (stack) topMargin = gap else marginStart = gap
             }
         }
-        button.setOnClickListener { if (job == null && external == 0) action() }
+        button.setOnClickListener { if (active() && job == null && external == 0) action() }
     }
 
-    private fun current(ticket: Int) = generation == ticket && dialog.isShowing &&
-        !activity.isFinishing && !activity.isDestroyed
+    private fun current(ticket: Int) = generation == ticket && active()
+
+    private fun active() = dialog.isShowing &&
+        !activity.isFinishing && !activity.isDestroyed && preferences.includeBeta == includeBeta
 
     private fun <T> runTask(work: () -> T, failed: (Exception) -> Unit, success: (T) -> Unit) {
         val ticket = ++generation
@@ -154,7 +159,9 @@ internal class UpdateDialog(
             when (result) {
                 is UpdateCheck.Result.Available -> {
                     val apk = result.apk
-                    if (apk == null) retry("Доступно обновление ${result.version}, но нет проверяемого APK.")
+                    if (!UpdateCheck.isUpgrade(version, result.version, includeBeta) ||
+                        (apk != null && apk.version != result.version)) retry("Предложение обновления устарело.")
+                    else if (apk == null) retry("Доступно обновление ${result.version}, но нет проверяемого APK.")
                     else status("Доступно обновление ${result.version}. Размер ${(apk.size + 1023) / 1024} КБ.",
                         "Скачать APK") { startDownload(apk) }
                 }
@@ -228,7 +235,7 @@ internal class UpdateDialog(
     }
 
     fun returned(code: Int, result: Int) {
-        if (code != external || external == 0) return
+        if (code != external || external == 0 || !active()) return
         external = 0
         if (code == ApkUpdate.INSTALL && result == Activity.RESULT_OK) close()
         else prompt(when {

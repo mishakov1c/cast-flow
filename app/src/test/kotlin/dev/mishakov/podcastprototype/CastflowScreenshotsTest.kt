@@ -9,6 +9,7 @@ import android.graphics.Rect
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Switch
 import android.widget.TextView
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -162,7 +163,7 @@ class CastflowScreenshotsTest {
 
         internal override fun checkForUpdates(version: String): UpdateCheck.Result {
             checks.incrementAndGet()
-            return UpdateCheck.check(version, response)
+            return UpdateCheck.check(version, updatePreferences.includeBeta, response)
         }
     }
 
@@ -187,6 +188,58 @@ class CastflowScreenshotsTest {
         fail("The expected About status did not appear")
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun channelSwitchPersistsWithoutStartupChecksAndReplacesTheOldOffer() {
+        val beta = "0.4.0-beta.3"
+        fun settings(app: UpdateActivity): Switch {
+            ready(app)
+            val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+            assertTrue(descendants(root).first { it.contentDescription == "Настройки" }.performClick())
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            assertEquals(0, app.checks.get())
+            return label(root, "Получать бета-версии") as Switch
+        }
+        fun latest() = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+        val releases = releaseList(releaseJson("0.3.0"), releaseJson(beta))
+        val feed = """{"schemaVersion":1,"repository":"mishakov1c/cast-flow","releases":$releases}"""
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+            val app = c.get()
+            app.response = { ReleaseConnection(it, feed) }
+            val toggle = settings(app)
+            assertFalse(toggle.isChecked)
+            assertTrue(toggle.height >= Design(app).dp(48))
+            val layout = requireNotNull(toggle.layout)
+            assertTrue(layout.lineCount > 0 && layout.getEllipsisCount(layout.lineCount - 1) == 0)
+            toggle.performClick()
+            val dialog = latest()
+            awaitStatus { message(dialog).contains("Доступно обновление $beta") }
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.2 · Бета-канал"))
+            assertEquals(1, app.checks.get())
+            assertEquals(0, app.downloadsStarted.get())
+            dialog.dismiss()
+        }
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+            val app = c.get()
+            app.response = { ReleaseConnection(it, feed) }
+            val toggle = settings(app)
+            assertTrue(toggle.isChecked)
+            val old = aboutFromToolbar(app)
+            awaitStatus { message(old).contains("Доступно обновление $beta") }
+            val staleButton = old.requireViewById<TextView>(android.R.id.button1)
+            toggle.performClick()
+            val fresh = latest()
+            assertFalse(old.isShowing)
+            assertFalse(UpdatePreferences(app).includeBeta)
+            awaitStatus { message(fresh).contains("новее опубликованной") }
+            assertEquals(View.GONE, fresh.requireViewById<View>(android.R.id.button1).visibility)
+            staleButton.performClick()
+            assertEquals(2, app.checks.get())
+            assertEquals(0, app.downloadsStarted.get())
+            assertNull(shadowOf(app).nextStartedActivity)
+        }
+    }
+
     @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
         val version = "0.4.0"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
@@ -199,7 +252,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.1 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.2 · Стабильный канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
@@ -295,7 +348,8 @@ class CastflowScreenshotsTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("0.4.0-beta.1"))) }
+            app.updatePreferences.includeBeta = true
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("0.4.0-beta.2"))) }
             val reopened = aboutFromToolbar(app)
             awaitStatus { message(reopened) == "Установлена последняя версия" }
             val window = requireNotNull(reopened.window)

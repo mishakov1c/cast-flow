@@ -40,6 +40,47 @@ class ApkUpdateTest {
         assertFalse(UpdateCheck.isUpgrade("0.3.1", "0.3.0"))
     }
 
+    private fun candidate(version: String) = UpdateCheck.Apk(version, "v$version",
+        "$CAST_TEST_RELEASES/download/v$version/Castflow-$version.apk", 3, hash)
+
+    @Test fun betaNeedsExplicitPermissionAndNeverOverridesSignatureOrVersionGuards() {
+        val beta = candidate("0.4.0-beta.3")
+        val incoming = info(beta.version, 17)
+        for (old in listOf(info("0.3.0", 14), info("0.4.0-beta.2", 16))) {
+            assertThrows(IllegalArgumentException::class.java) { ApkUpdate.verifyIdentity(old, incoming, beta) }
+            ApkUpdate.verifyIdentity(old, incoming, beta, includeBeta = true)
+            assertThrows(IllegalArgumentException::class.java) {
+                ApkUpdate.verifyIdentity(old, info(beta.version, 17).apply { signatures = null }, beta, true)
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                ApkUpdate.verifyIdentity(old, info(beta.version, 14), beta, true)
+            }
+        }
+        assertFalse(UpdateCheck.isUpgrade("0.4.0-beta.2", "0.3.0", includeBeta = true))
+        assertTrue(UpdateCheck.isUpgrade("0.4.0-beta.2", "0.4.0"))
+    }
+
+    @Test fun optOutBlocksStaleDownloadsBeforeConnectAndBeforeRedirect() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = UpdatePreferences(app)
+        val beta = candidate("1.0.0-beta.1")
+        assertFalse(preferences.includeBeta)
+        assertThrows(IllegalArgumentException::class.java) {
+            ApkUpdate.download(app, beta, {}) { error("Stale APK request reached the network") }
+        }
+        preferences.includeBeta = true
+        var calls = 0
+        assertThrows(IllegalArgumentException::class.java) {
+            ApkUpdate.download(app, beta, {}) {
+                calls++
+                preferences.includeBeta = false
+                ReleaseConnection(it, "", 302, mapOf("Location" to "https://release-assets.githubusercontent.com/file"))
+            }
+        }
+        assertEquals(1, calls)
+        assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
+    }
+
     @Test fun rejectsTruncationOversizeCorruptionAndWrongChecksum() {
         for (body in listOf("ab", "abcd", "abd")) {
             assertThrows(IllegalArgumentException::class.java) {
@@ -70,12 +111,12 @@ class ApkUpdateTest {
         val app = RuntimeEnvironment.getApplication()
         try {
             assertThrows(InterruptedIOException::class.java) {
-                ApkUpdate.download(app, apk, { Thread.currentThread().interrupt() }) { ReleaseConnection(it, "abc") }
+                ApkUpdate.download(app, candidate("1.0.0"), { Thread.currentThread().interrupt() }) { ReleaseConnection(it, "abc") }
             }
         } finally { Thread.interrupted() }
         assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
         assertThrows(IllegalArgumentException::class.java) {
-            ApkUpdate.download(app, apk, {}) { ReleaseConnection(it, "abd") }
+            ApkUpdate.download(app, candidate("1.0.0"), {}) { ReleaseConnection(it, "abd") }
         }
         assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
     }

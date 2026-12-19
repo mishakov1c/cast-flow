@@ -676,7 +676,18 @@ open class MainActivity : Activity(), Playback.Listener {
 
     internal fun currentVersion(): String = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
 
-    internal open fun checkForUpdates(version: String) = UpdateCheck.check(version)
+    internal val updatePreferences by lazy { UpdatePreferences(this) }
+
+    internal fun changeUpdateChannel(includeBeta: Boolean) {
+        if (updatePreferences.includeBeta == includeBeta) return
+        updatePreferences.includeBeta = includeBeta
+        // A new selection invalidates retries, in-flight work and verified files from the old dialog.
+        updateDialog?.close()
+        updateDialog = null
+        updates()
+    }
+
+    internal open fun checkForUpdates(version: String) = UpdateCheck.check(version, updatePreferences.includeBeta)
 
     internal open fun downloadUpdate(apk: UpdateCheck.Apk, progress: (Int) -> Unit) =
         ApkUpdate.download(applicationContext, apk, progress)

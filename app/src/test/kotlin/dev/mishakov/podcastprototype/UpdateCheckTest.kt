@@ -61,16 +61,45 @@ internal fun releaseList(vararg releases: JSONObject): String =
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class UpdateCheckTest {
-    private fun fake(installed: String, vararg releases: JSONObject) =
-        UpdateCheck.checkGitHub(installed) { ReleaseConnection(it, releaseList(*releases)) }
+    private fun fake(installed: String, vararg releases: JSONObject, includeBeta: Boolean = false) =
+        UpdateCheck.checkGitHub(installed, includeBeta) { ReleaseConnection(it, releaseList(*releases)) }
 
     private fun staticFeed(vararg releases: JSONObject) = JSONObject()
         .put("schemaVersion", 1).put("repository", "mishakov1c/cast-flow")
         .put("releases", JSONArray(releaseList(*releases))).toString()
 
+    @Test fun explicitChannelAppliesToCatalogAndFallbackRegardlessOfInstalledVersion() {
+        val preview = releaseJson("0.4.0-beta.3")
+        val stable = releaseJson("0.3.0")
+        for (fallback in listOf(false, true)) {
+            fun offered(installed: String, beta: Boolean, vararg releases: JSONObject): UpdateCheck.Result {
+                val hosts = mutableListOf<String>()
+                val result = UpdateCheck.check(installed, includeBeta = beta) { url ->
+                    hosts.add(url.host)
+                    if (url.toString() == UpdateCheck.STATIC)
+                        ReleaseConnection(url, if (fallback) "{broken" else staticFeed(*releases))
+                    else ReleaseConnection(url, releaseList(*releases))
+                }
+                val expected = listOf("raw.githubusercontent.com", "api.github.com")
+                assertEquals(if (fallback) expected else expected.take(1), hosts)
+                return result
+            }
+            for (installed in listOf("0.3.0", "0.4.0-beta.2")) {
+                val selected = offered(installed, true, stable, preview) as UpdateCheck.Result.Available
+                assertEquals("0.4.0-beta.3", selected.apk?.version)
+                assertEquals(UpdateCheck.Result.Current("0.3.0", installed != "0.3.0"),
+                    offered(installed, false, stable, preview))
+                assertEquals(UpdateCheck.Result.NoRelease, offered(installed, false, preview))
+                val next = offered(installed, false, preview, releaseJson("0.4.0")) as UpdateCheck.Result.Available
+                assertEquals("0.4.0", next.version)
+            }
+        }
+        assertEquals(UpdateCheck.Result.NoRelease, fake("0.4.0-beta.2", preview))
+    }
+
     @Test fun validStaticCatalogNeverSpendsGithubApiQuota() {
         val seen = mutableListOf<String>()
-        val result = UpdateCheck.check("0.2.0-beta.4") { url ->
+        val result = UpdateCheck.check("0.2.0-beta.4", includeBeta = true) { url ->
             seen.add(url.toString())
             if (url.toString() == UpdateCheck.STATIC)
                 ReleaseConnection(url, staticFeed(releaseJson("0.2.0-beta.10"), releaseJson("0.2.0-beta.2")))
@@ -118,7 +147,7 @@ class UpdateCheckTest {
 
     @Test fun betaNumbersAreComparedNumericallyEvenOutsideFirstPage() {
         val requests = mutableListOf<ReleaseConnection>()
-        val result = UpdateCheck.checkGitHub("0.2.0-beta.2") { url ->
+        val result = UpdateCheck.checkGitHub("0.2.0-beta.2", includeBeta = true) { url ->
             assertEquals("https", url.protocol)
             assertEquals("api.github.com", url.host)
             assertEquals("/repos/mishakov1c/cast-flow/releases", url.path)
@@ -158,7 +187,7 @@ class UpdateCheckTest {
         assertEquals(UpdateCheck.Result.Current(installed, false), fake(installed,
             releaseJson(installed), releaseJson("1.0.0", draft = true),
             releaseJson("2.0.0-beta.1", prerelease = false), releaseJson("3.0.0", prerelease = true),
-            releaseJson("4.0.0-rc.1"), releaseJson("0.1.1-kotlin-test")))
+            releaseJson("4.0.0-rc.1"), releaseJson("0.1.1-kotlin-test"), includeBeta = true))
         assertEquals(UpdateCheck.Result.Error(UpdateCheck.Reason.UNSUPPORTED_VERSION),
             UpdateCheck.checkGitHub("0.1.1-kotlin-test") { error("No network for an unsupported installed version") })
     }
@@ -176,13 +205,13 @@ class UpdateCheckTest {
             releaseJson(version, size = 0),
             releaseJson(version, state = "new"),
         )) {
-            val result = fake("0.2.0-beta.2", invalid, releaseJson("0.2.0-beta.3"))
+            val result = fake("0.2.0-beta.2", invalid, releaseJson("0.2.0-beta.3"), includeBeta = true)
             assertEquals(UpdateCheck.Result.Available(version, "$CAST_TEST_RELEASES/tag/v$version", null), result)
         }
         val legacy = releaseJson("0.2.0-beta.1", name = "AwesomeCast-0.2.0-beta.1.apk")
         val original = fake("0.1.9", legacy)
         assertEquals(UpdateCheck.Result.NoRelease, original)
-        val prior = fake("0.1.9-beta.1", legacy) as UpdateCheck.Result.Available
+        val prior = fake("0.1.9-beta.1", legacy, includeBeta = true) as UpdateCheck.Result.Available
         assertEquals("$CAST_TEST_RELEASES/download/v0.2.0-beta.1/AwesomeCast-0.2.0-beta.1.apk", prior.apk?.url)
     }
 

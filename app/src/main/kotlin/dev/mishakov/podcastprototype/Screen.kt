@@ -23,6 +23,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import dev.mishakov.podcastprototype.Design.Companion.ALL
 import dev.mishakov.podcastprototype.Design.Companion.AUTO
@@ -479,6 +480,19 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
         group("Приложение")
         item("Проверить обновления", app::updates)
+        d.line(body, Switch(app).apply {
+            text = "Получать бета-версии"
+            textSize = 15f
+            setTextColor(d.text)
+            setSingleLine(false)
+            switchPadding = d.dp(12)
+            minimumHeight = d.dp(48)
+            background = d.rounded(d.card, 7)
+            d.pad(this, 12, 8)
+            isChecked = app.updatePreferences.includeBeta
+            setOnCheckedChangeListener { _, enabled -> app.changeUpdateChannel(enabled) }
+        })
+        divider(body)
         item("Репозиторий на GitHub", app::openRepository)
         item("Лицензии", app::showLicenses)
         d.gap(body, 18)

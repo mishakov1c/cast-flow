@@ -55,10 +55,10 @@ internal object UpdateCheck {
         }
     }
 
-    fun isUpgrade(installed: String, target: String): Boolean {
+    fun isUpgrade(installed: String, target: String, includeBeta: Boolean = false): Boolean {
         val current = version(installed) ?: return false
         val next = version(target) ?: return false
-        return next > current && (current.beta != null || next.beta == null)
+        return next > current && (includeBeta || next.beta == null)
     }
 
     private data class Release(val version: Version, val tag: String, val apk: Apk?) {
@@ -128,6 +128,7 @@ internal object UpdateCheck {
 
     internal fun check(
         installed: String,
+        includeBeta: Boolean = false,
         connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpsURLConnection },
     ): Result {
         val current = version(installed) ?: return Result.Error(Reason.UNSUPPORTED_VERSION)
@@ -151,7 +152,7 @@ internal object UpdateCheck {
                     val item = releases.optJSONObject(it) ?: throw InvalidResponse()
                     release(item, includeBeta = true)?.takeIf { it.apk != null } ?: throw InvalidResponse()
                 }
-                val best = trusted.filter { current.beta != null || it.version.beta == null }
+                val best = trusted.filter { includeBeta || it.version.beta == null }
                     .maxByOrNull { it.version }
                 if (best == null) Result.NoRelease
                 else if (best.version > current) Result.Available(best.version.toString(), best.url, best.apk)
@@ -164,11 +165,12 @@ internal object UpdateCheck {
         } catch (_: JSONException) {
             null
         }
-        return result ?: checkGitHub(installed, connect)
+        return result ?: checkGitHub(installed, includeBeta, connect)
     }
 
     internal fun checkGitHub(
         installed: String,
+        includeBeta: Boolean = false,
         connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpsURLConnection },
     ): Result {
         val current = version(installed) ?: return Result.Error(Reason.UNSUPPORTED_VERSION)
@@ -199,7 +201,7 @@ internal object UpdateCheck {
                     if (releases.length() > PAGE_SIZE) throw InvalidResponse()
                     for (index in 0 until releases.length()) {
                         val picked = release(releases.optJSONObject(index) ?: throw InvalidResponse(),
-                            includeBeta = current.beta != null) ?: continue
+                            includeBeta = includeBeta) ?: continue
                         val previous = best
                         if (previous == null || picked.version > previous.version ||
                             picked.version == previous.version && previous.apk == null && picked.apk != null

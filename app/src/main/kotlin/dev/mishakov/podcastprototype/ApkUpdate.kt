@@ -102,9 +102,11 @@ internal object ApkUpdate {
         (if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures)
             .orEmpty().toSet()
 
-    fun verifyIdentity(installed: PackageInfo, incoming: PackageInfo, apk: UpdateCheck.Apk) {
+    fun verifyIdentity(installed: PackageInfo, incoming: PackageInfo, apk: UpdateCheck.Apk,
+                       includeBeta: Boolean = false) {
         require(installed.packageName == PACKAGE && incoming.packageName == PACKAGE)
-        require(incoming.versionName == apk.version && UpdateCheck.isUpgrade(installed.versionName.orEmpty(), apk.version))
+        require(incoming.versionName == apk.version && UpdateCheck.isUpgrade(
+            installed.versionName.orEmpty(), apk.version, includeBeta))
         require(codes(incoming) > codes(installed))
         val current = signers(installed)
         require(current.isNotEmpty() && signers(incoming) == current)
@@ -116,18 +118,24 @@ internal object ApkUpdate {
             else PackageManager.GET_SIGNATURES
         val pm = context.packageManager
         verifyIdentity(pm.getPackageInfo(context.packageName, flags),
-            requireNotNull(pm.getPackageArchiveInfo(file.absolutePath, flags)), apk)
+            requireNotNull(pm.getPackageArchiveInfo(file.absolutePath, flags)), apk, UpdatePreferences(context).includeBeta)
     }
 
     fun download(context: Context, apk: UpdateCheck.Apk, progress: (Int) -> Unit,
                  connect: (URL) -> HttpURLConnection = { it.openConnection() as HttpsURLConnection }): File {
+        val preferences = UpdatePreferences(context)
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
+        require(UpdateCheck.isUpgrade(installed, apk.version, preferences.includeBeta))
         val dir = directory(context)
         if (!dir.isDirectory && !dir.mkdirs()) throw IOException()
         val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
         dir.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
         val temp = File.createTempFile("partial-", ".apk", dir)
         try {
-            fetch(apk, temp, progress, connect)
+            fetch(apk, temp, progress) { url ->
+                require(UpdateCheck.isUpgrade(installed, apk.version, preferences.includeBeta))
+                connect(url)
+            }
             identity(context, temp, apk)
             if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
             val file = File(dir, "verified-${apk.sha256}.apk")
