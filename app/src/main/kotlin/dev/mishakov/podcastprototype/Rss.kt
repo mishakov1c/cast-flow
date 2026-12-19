@@ -86,7 +86,7 @@ object Rss {
         if (reader.items.isEmpty()) throw Problem(Problem.EMPTY)
         return Podcast(url, reader.show, reader.items.map {
             Podcast.Episode(url, reader.show, it.title.ifEmpty { "Выпуск без названия" },
-                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description }, it.artwork.url)
+                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description }, it.artwork.url, it.page)
         }, reader.artwork.url, reader.showDescription)
     }
 
@@ -121,6 +121,7 @@ object Rss {
     private class Item {
         var title = ""
         var audio = ""
+        var page = ""
         var seconds = 0
         var published = 0L
         var description = ""
@@ -197,6 +198,7 @@ object Rss {
                 inChannel && depth == 4 -> item?.let { current ->
                     when {
                         plain && (name == "title" || name == "pubDate") -> begin(name)
+                        plain && name == "link" && current.page.isEmpty() -> begin("page")
                         plain && name == "description" -> begin("description")
                         name == "encoded" && uri == "http://purl.org/rss/1.0/modules/content/" -> begin("encoded")
                         name == "duration" && ("itunes.com" in uri || plain) -> begin("duration")
@@ -232,7 +234,7 @@ object Rss {
         override fun characters(buffer: CharArray, start: Int, count: Int) {
             if (recording == 0) return
             val limit = if (descriptionField) EpisodeDescription.RAW_LIMIT
-                else if (field == "show-artwork") Link.MAX_CHARS + 1
+                else if (field == "show-artwork" || field == "page") Link.MAX_CHARS + 1
                 else 1024
             if (text.length < limit) text.append(buffer, start, minOf(count, limit - text.length))
         }
@@ -245,6 +247,7 @@ object Rss {
                     "show" -> show = value
                     "show-description" -> showDescription = value.take(12_000)
                     "title" -> item?.title = value
+                    "page" -> item?.page = EpisodeShare.publicLink(text.toString())
                     "pubDate" -> item?.published = date(value)
                     "duration" -> item?.seconds = duration(value)
                     "description" -> if (value.isNotEmpty()) item?.description = value

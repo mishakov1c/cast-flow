@@ -20,6 +20,7 @@ previous8="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.8.apk"
 previous9="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.9.apk"
 previous10="$RUNNER_TEMP/accepted-beta/Castflow-0.3.0-beta.1.apk"
 previous11="$RUNNER_TEMP/accepted-beta/Castflow-0.3.0-beta.2.apk"
+previous12="$RUNNER_TEMP/accepted-beta/Castflow-0.3.0.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -56,6 +57,7 @@ verify_historical "$previous9" '0.2.0-beta.9' 11 'cefb125d8548e3679db00d77e6f818
 verify_historical "$previous10" '0.3.0-beta.1' 12 'ae5431e9c8f5708cd4e35dad61fbe082506f96d109aea564daf7e79ba2529570'
 
 verify_historical "$previous11" '0.3.0-beta.2' 13 '968482ba297138a294ec9439b2f8c80cb01e2e44d9b9705e292be547bea7b62f'
+verify_historical "$previous12" '0.3.0' 14 'b1f51891bde36b340eba46e0059dbba7b3990e8dfe2af7b64cf52f04e432bdc6'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -111,11 +113,11 @@ import sqlite3
 import sys
 
 with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
-    assert db.execute('PRAGMA user_version').fetchone() == (5,)
+    assert db.execute('PRAGMA user_version').fetchone() == (6,)
     assert db.execute('PRAGMA quick_check').fetchone() == ('ok',)
     assert db.execute('SELECT name,artwork FROM podcasts').fetchall() == [('CI Migration', '')]
-    assert db.execute('SELECT name,lastMs,touched,description,listened,artwork FROM episodes').fetchall() == [
-        ('CI PCM', 8765, 1700000001000, '', 0, '')
+    assert db.execute('SELECT name,lastMs,touched,description,listened,artwork,page FROM episodes').fetchall() == [
+        ('CI PCM', 8765, 1700000001000, '', 0, '', '')
     ]
 print('PASS installed launcher reads the historical v1 schema and migrates position without losing data.')
 PY
@@ -179,11 +181,12 @@ sign_fixture "$previous8" "$proof/prior8-fixture.apk"
 sign_fixture "$previous9" "$proof/prior9-fixture.apk"
 sign_fixture "$previous10" "$proof/prior10-fixture.apk"
 sign_fixture "$previous11" "$proof/prior11-fixture.apk"
+sign_fixture "$previous12" "$proof/prior12-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
 
 # Android must reject a wrong-signer update over each untouched production APK.
-for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11"; do
+for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11" "$previous12"; do
     adb install --no-incremental "$published"
     incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
@@ -197,13 +200,14 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Seed all eleven exact historical APKs in separate clean emulator profiles. The
+# Seed all twelve exact historical APKs in separate clean emulator profiles. The
 # shared test signature simulates the owner keeping the same production signer;
 # package names, APK payloads, version codes and the in-place update are real.
-for number in 1 2 3 4 5 6 7 8 9 10 11; do
+for number in 1 2 3 4 5 6 7 8 9 10 11 12; do
     case "$number" in
         10) historical="0.3.0-beta.1" ;;
         11) historical="0.3.0-beta.2" ;;
+        12) historical="0.3.0" ;;
         *) historical="0.2.0-beta.$number" ;;
     esac
     adb install --no-incremental "$proof/prior$number-fixture.apk"
@@ -212,7 +216,7 @@ for number in 1 2 3 4 5 6 7 8 9 10 11; do
     adb install --no-incremental -r "$proof/current-fixture.apk"
     probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture "beta$number-upgraded"
     adb shell pm path "$beta" | grep -F 'package:'
-    echo "PASS same-ID $historical to 0.3.0 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    echo "PASS same-ID $historical to 0.4.0-beta.1 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
     adb uninstall "$beta.test" >/dev/null
     adb uninstall "$beta" >/dev/null
 done
@@ -229,11 +233,11 @@ timeout 135s adb shell am instrument -w \
     | tee "$proof/installer-diagnostics.txt" || true
 grep -F 'AC010 verified download' "$proof/installer-diagnostics.txt"
 for attempt in {1..20}; do
-    if adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=0\.3\.1[[:space:]]*$'; then break; fi
+    if adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=0\.4\.0[[:space:]]*$'; then break; fi
     sleep 1
 done
-adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=0\.3\.1[[:space:]]*$'
-adb shell dumpsys package "$beta" | grep -F 'versionCode=15 '
+adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=0\.4\.0[[:space:]]*$'
+adb shell dumpsys package "$beta" | grep -F 'versionCode=16 '
 echo 'PASS AC010 installed the signed successor through Android system confirmation'
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
@@ -242,6 +246,6 @@ adb uninstall "$beta" >/dev/null
 adb shell pm path "$package" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS standalone debug prototype retained its independent v1 fixture after all eleven beta upgrades.'
+echo 'PASS standalone debug prototype retained its independent v1 fixture after all twelve upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null

@@ -184,6 +184,14 @@ class Design(private val context: Context) {
                     canvas.drawLine(5f, 12f, 19f, 12f, pen)
                     canvas.drawLine(5f, 17f, 19f, 17f, pen)
                 }
+                "share" -> {
+                    canvas.drawLine(6f, 11f, 16f, 6f, pen)
+                    canvas.drawLine(6f, 13f, 16f, 18f, pen)
+                    pen.style = Paint.Style.FILL
+                    canvas.drawCircle(5f, 12f, 3f, pen)
+                    canvas.drawCircle(18f, 5f, 3f, pen)
+                    canvas.drawCircle(18f, 19f, 3f, pen)
+                }
                 "more" -> {
                     pen.style = Paint.Style.FILL
                     repeat(3) { canvas.drawCircle(5f + it * 7f, 12f, 1.8f, pen) }

@@ -269,6 +269,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 val heading = d.add(bar, d.title("Сейчас играет", 16, d.text, 2), 0, AUTO, 1f)
                 heading.gravity = Gravity.CENTER
                 if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+                d.add(bar, d.action("share", EpisodeShare.LABEL, d.accent, Color.TRANSPARENT) {
+                    app.shareEpisode(episode)
+                }, 48, 48)
                 playerDownload = d.add(bar, d.action("download", "Загрузка выпуска", d.accent, Color.TRANSPARENT) {
                     app.episodeActions(episode)
                 }, 48, 48)

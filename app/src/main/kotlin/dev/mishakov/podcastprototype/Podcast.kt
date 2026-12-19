@@ -17,7 +17,7 @@ class Podcast(
     @JvmField val episodes: List<Episode> = Collections.unmodifiableList(ArrayList(items))
 
     // Identity is scoped to a feed even when two feeds point to the same file.
-    class Episode(
+    class Episode @JvmOverloads constructor(
         @JvmField val source: String,
         @JvmField val show: String,
         @JvmField val title: String,
@@ -25,7 +25,8 @@ class Podcast(
         @JvmField val seconds: Int,
         @JvmField val published: Long,
         @JvmField val description: String,
-        @JvmField val artwork: String
+        @JvmField val artwork: String,
+        @JvmField val page: String = ""
     ) {
         @JvmOverloads constructor(
             source: String, show: String, title: String, audio: String, seconds: Int, published: Long,

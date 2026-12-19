@@ -536,6 +536,15 @@ open class MainActivity : Activity(), Playback.Listener {
 
     internal fun seekPlayback(positionMs: Long) { audio.seek(positionMs) }
 
+    internal fun shareEpisode(episode: Podcast.Episode) {
+        val current = library.feed.firstOrNull { it.same(episode) } ?: episode
+        try {
+            startActivity(Intent.createChooser(EpisodeShare.intent(current), EpisodeShare.LABEL))
+        } catch (_: android.content.ActivityNotFoundException) {
+            toast("Не найдено приложение для отправки выпуска.")
+        }
+    }
+
     internal fun episodeActions(episode: Podcast.Episode) {
         if (!visible || saving) return
         val view = downloads.view(episode)
@@ -549,6 +558,7 @@ open class MainActivity : Activity(), Playback.Listener {
         val choices = buildList {
             add("Описание выпуска")
             add(operation)
+            add(EpisodeShare.LABEL)
             if (view.mode == TransferMode.FAILED) add("Очистить загрузку")
             add(if (wasListened) "Отметить новым" else "Отметить прослушанным")
         }
@@ -560,6 +570,7 @@ open class MainActivity : Activity(), Playback.Listener {
                     TransferMode.READY -> removeDownload(episode)
                     else -> requestDownload(episode)
                 }
+                2 -> shareEpisode(episode)
                 choices.lastIndex -> audio.markListened(episode, !wasListened)
                 else -> removeDownload(episode)
             }

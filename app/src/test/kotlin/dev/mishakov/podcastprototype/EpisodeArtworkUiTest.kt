@@ -121,6 +121,37 @@ class EpisodeArtworkUiTest {
         }
     }
 
+    @Test fun menuAndPlayerOpenTheSameAndroidChooserWithoutStartingPlayback() {
+        fixture(CopyOnWriteArrayList(), png(128, 128, Color.RED))
+        seed()
+        Robolectric.buildActivity(ArtworkActivity::class.java).setup().use { session ->
+            val ui = session.get()
+            await("Library not ready") { ui.ready }
+            val root = ui.requireViewById<View>(android.R.id.content)
+            layout(root)
+            fun sharedText(): String? {
+                val chooser = requireNotNull(shadowOf(ui).nextStartedActivity)
+                assertEquals(android.content.Intent.ACTION_CHOOSER, chooser.action)
+                val send = requireNotNull(chooser.getParcelableExtra(
+                    android.content.Intent.EXTRA_INTENT, android.content.Intent::class.java))
+                assertEquals(android.content.Intent.ACTION_SEND, send.action)
+                return send.getStringExtra(android.content.Intent.EXTRA_TEXT)
+            }
+            assertTrue(row(root, "Город в наушниках").performClick())
+            layout(root)
+            assertTrue(descendants(root).first { it.contentDescription == "Действия выпуска: $title" }.performClick())
+            val list = ShadowAlertDialog.getLatestAlertDialog().listView
+            val index = (0 until list.count).single { list.getItemAtPosition(it) == "Поделиться выпуском" }
+            assertTrue(list.performItemClick(null, index, list.getItemIdAtPosition(index)))
+            val message = requireNotNull(sharedText())
+            assertTrue(message.contains(title))
+            ui.fullPlayer()
+            assertTrue(descendants(root).first { it.contentDescription == "Поделиться выпуском" }.performClick())
+            assertEquals(message, sharedText())
+            assertTrue(!ui.player.playing)
+        }
+    }
+
     @Test fun playerAndDescriptionPreferEpisodeAndCacheItForOfflineReopen() {
         val hits = CopyOnWriteArrayList<String>()
         fixture(hits, png(128, 128, Color.RED))
