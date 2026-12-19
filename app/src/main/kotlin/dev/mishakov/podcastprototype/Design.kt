@@ -4,11 +4,13 @@ package dev.mishakov.podcastprototype
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -35,6 +37,7 @@ class Design(private val context: Context) {
     val bg = context.getColor(R.color.background)
     val accent = context.getColor(R.color.accent)
     val card = if (dark) 0xFF20202B.toInt() else Color.WHITE
+    val panel = if (dark) 0xFF282735.toInt() else 0xFFF1EEFA.toInt()
     val text = if (dark) 0xFFF6F4FC.toInt() else 0xFF1E1C2A.toInt()
     val muted = if (dark) 0xFFB8B8CC.toInt() else 0xFF615F74.toInt()
     val tint = if (dark) 0xFF363053.toInt() else 0xFFEBE7FF.toInt()
@@ -135,7 +138,11 @@ class Design(private val context: Context) {
         override fun onDraw(canvas: Canvas) {
             val size = minOf(width, height).toFloat()
             val density = resources.displayMetrics.density
-            val icon = if (glyph == "back15" || glyph == "ahead30") 34f * density else maxOf(density * 23f, size * 0.53f)
+            val icon = when (glyph) {
+                "back15", "ahead30" -> 34f * density
+                "add" -> 24f * density
+                else -> maxOf(density * 23f, size * 0.53f)
+            }
             val scale = minOf(size, icon) / 24f
             canvas.save()
             canvas.translate(width / 2f - scale * 12f, height / 2f - scale * 12f)
@@ -144,6 +151,14 @@ class Design(private val context: Context) {
             pen.style = Paint.Style.STROKE
             path.rewind()
             when (glyph) {
+                "search" -> {
+                    canvas.drawCircle(10.5f, 10.5f, 7f, pen)
+                    canvas.drawLine(15.5f, 15.5f, 21f, 21f, pen)
+                }
+                "close" -> {
+                    canvas.drawLine(6f, 6f, 18f, 18f, pen)
+                    canvas.drawLine(6f, 18f, 18f, 6f, pen)
+                }
                 "add" -> {
                     canvas.drawLine(4f, 12f, 20f, 12f, pen)
                     canvas.drawLine(12f, 4f, 12f, 20f, pen)
@@ -190,6 +205,22 @@ class Design(private val context: Context) {
                     val y = 5f + 7f * i
                     canvas.drawLine(4f, y, 5f, y, pen)
                     canvas.drawLine(10f, y, if (i == 2) 16f else 21f, y, pen)
+                }
+                "speed" -> {
+                    canvas.drawArc(3f, 4f, 21f, 22f, 150f, 240f, false, pen)
+                    canvas.drawLine(4.2f, 17.5f, 19.8f, 17.5f, pen)
+                    canvas.drawLine(12f, 14f, 17f, 8f, pen)
+                    canvas.drawCircle(12f, 14f, 1f, pen)
+                }
+                "description" -> repeat(3) { i ->
+                    val y = 6f + i * 6f
+                    canvas.drawLine(4f, y, if (i == 2) 15f else 20f, y, pen)
+                }
+                "downloaded" -> {
+                    canvas.drawCircle(12f, 12f, 9.4f, pen)
+                    path.moveTo(8f, 12f)
+                    path.lineTo(11f, 15f)
+                    path.lineTo(16f, 9f)
                 }
                 "download" -> {
                     path.moveTo(12f, 3f)
@@ -250,7 +281,7 @@ class Design(private val context: Context) {
         }
     }
 
-    /** Stable local covers, without third-party thumbnail requests. */
+    /** Stable local placeholder; binding a thumbnail never changes the layout. */
     class Artwork(context: Context, key: String?, private val banner: Boolean) : View(context) {
         constructor(context: Context) : this(context, null, false)
 
@@ -265,20 +296,31 @@ class Design(private val context: Context) {
             val heights = floatArrayOf(0.08f, 0.23f, 0.47f, 0.29f, 0.59f, 0.16f, 0.33f, 0.13f, 0.06f)
         }
 
+        internal var cornerRadiusPx: Float? = null
         private val seed = key?.hashCode() ?: 0
         private val colors = palettes[Math.floorMod(seed, palettes.size)]
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        private val imageRect = RectF()
         private val clip = Path()
         private var shader: Shader? = null
+        internal var thumbnail: Bitmap? = null
+            private set
 
         init {
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
 
+        internal fun display(bitmap: Bitmap?) {
+            if (thumbnail === bitmap) return
+            thumbnail = bitmap
+            invalidate()
+        }
+
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             shader = LinearGradient(0f, h.toFloat(), w.toFloat(), 0f, colors[0], colors[1], Shader.TileMode.CLAMP)
             clip.rewind()
-            val radius = minOf(w, h) * 0.19f
+            val radius = cornerRadiusPx ?: (minOf(w, h) * 0.19f)
             clip.addRoundRect(0f, 0f, w.toFloat(), h.toFloat(), radius, radius, Path.Direction.CW)
         }
 
@@ -288,6 +330,16 @@ class Design(private val context: Context) {
             val s = minOf(w, h)
             canvas.save()
             canvas.clipPath(clip)
+            thumbnail?.let { image ->
+                val scale = maxOf(w / image.width, h / image.height)
+                val left = (w - image.width * scale) / 2
+                val top = (h - image.height * scale) / 2
+                imageRect.set(left, top, w - left, h - top)
+                canvas.drawColor(colors[0])
+                canvas.drawBitmap(image, null, imageRect, imagePaint)
+                canvas.restore()
+                return
+            }
             paint.style = Paint.Style.FILL
             paint.shader = shader
             canvas.drawRect(0f, 0f, w, h, paint)

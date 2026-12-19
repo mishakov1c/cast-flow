@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import org.gradle.api.GradleException
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+
+// A runner can share a throttled Maven Central egress address. Change only the
+// CDN endpoint for Maven Central; leave Google Maven and all versions alone.
+if (System.getenv('GITHUB_ACTIONS') != 'true' || System.getenv('RUNNER_ENVIRONMENT') != 'github-hosted') {
+    throw new GradleException('The Castflow mirror init script is for GitHub-hosted CI only')
+}
+
+def central = 'https://repo.maven.apache.org/maven2'
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2'
+def replaceCentral = { MavenArtifactRepository repository ->
+    if (repository.url?.toString()?.replaceFirst('/+$', '') == central) {
+        repository.setUrl(mirror)
+    }
+}
+
+gradle.settingsEvaluated { settings ->
+    settings.pluginManagement.repositories.withType(MavenArtifactRepository).each { replaceCentral(it) }
+    settings.dependencyResolutionManagement.repositories.withType(MavenArtifactRepository).each { replaceCentral(it) }
+}
+
+gradle.beforeProject { project ->
+    // Castflow declares AGP in the root buildscript, separately from Settings.
+    project.buildscript.repositories.withType(MavenArtifactRepository).all { replaceCentral(it) }
+}

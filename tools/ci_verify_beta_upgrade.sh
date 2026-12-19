@@ -4,11 +4,22 @@ set -euo pipefail
 : "${ANDROID_HOME:?}"
 : "${RUNNER_TEMP:?}"
 test "${GITHUB_ACTIONS:-}" = 'true'
+test "${RUNNER_ENVIRONMENT:-}" = 'github-hosted'
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = '1'
 test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = '35'
 package=dev.mishakov.podcastprototype
 beta=dev.mishakov.awesomecast
-previous="$RUNNER_TEMP/accepted-beta/AwesomeCast-0.2.0-beta.1.apk"
+previous1="$RUNNER_TEMP/accepted-beta/AwesomeCast-0.2.0-beta.1.apk"
+previous2="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.2.apk"
+previous3="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.3.apk"
+previous4="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.4.apk"
+previous5="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.5.apk"
+previous6="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.6.apk"
+previous7="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.7.apk"
+previous8="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.8.apk"
+previous9="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.9.apk"
+previous10="$RUNNER_TEMP/accepted-beta/Castflow-0.3.0-beta.1.apk"
+previous11="$RUNNER_TEMP/accepted-beta/Castflow-0.3.0-beta.2.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -18,10 +29,33 @@ proof="$RUNNER_TEMP/upgrade-proof"
 mkdir -p "$proof"
 
 cert() { "$signer" verify --print-certs "$1" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ { print $NF }'; }
-echo "b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173  $previous" | sha256sum -c
-test "$(cert "$previous")" = '8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1'
-"$build_tools/aapt2" dump badging "$previous" > "$proof/previous-diagnostics.txt"
-grep -F "package: name='$beta' versionCode='3' versionName='0.2.0-beta.1'" "$proof/previous-diagnostics.txt"
+production_fingerprint='8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1'
+verify_historical() {
+    local apk="$1" version="$2" code="$3" sha="$4"
+    printf '%s  %s\n' "$sha" "$apk" | sha256sum -c
+    test "$(cert "$apk")" = "$production_fingerprint"
+    "$build_tools/aapt2" dump badging "$apk" > "$proof/previous-$code-diagnostics.txt"
+    grep -F "package: name='$beta' versionCode='$code' versionName='$version'" "$proof/previous-$code-diagnostics.txt"
+}
+verify_historical "$previous1" '0.2.0-beta.1' 3 'b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173'
+verify_historical "$previous2" '0.2.0-beta.2' 4 '509cc5fa2b8cd8af2af27b3746445c8da4850e2233b19397089723e9619e3cb1'
+
+verify_historical "$previous3" '0.2.0-beta.3' 5 '709525585105c8cc0cddc0bbef6ef6fd9dbc8ebf6a7bfd327c986360fde66cbf'
+test "$(wc -c < "$previous3")" -eq 796505
+
+verify_historical "$previous4" '0.2.0-beta.4' 6 '8793a2d30974ed1d29ad44c134137867cdf8eec9e1d145ed80a25d3fac6cadb7'
+test "$(wc -c < "$previous4")" -eq 804697
+
+verify_historical "$previous5" '0.2.0-beta.5' 7 'ba44881bd762d8d8f18e173b9719c456be2fc2db8a6d5de007225a5fa3d13606'
+test "$(wc -c < "$previous5")" -eq 804697
+verify_historical "$previous6" '0.2.0-beta.6' 8 '702911556a12bfdf4ab7de3c2e56c1f836db11a856eab0ff795ff68dc1528d00'
+
+verify_historical "$previous7" '0.2.0-beta.7' 9 '3bf5ba35a8bbf6d76fe68bff29ac369de6ab90753c70df68a903fe98a4af7c6a'
+verify_historical "$previous8" '0.2.0-beta.8' 10 '55a46ece53e1754100cde3a33913c770978186460378647f798a5d4511953c6e'
+verify_historical "$previous9" '0.2.0-beta.9' 11 'cefb125d8548e3679db00d77e6f818c20d328ecf8158fc3c3e85274ba13811ea'
+verify_historical "$previous10" '0.3.0-beta.1' 12 'ae5431e9c8f5708cd4e35dad61fbe082506f96d109aea564daf7e79ba2529570'
+
+verify_historical "$previous11" '0.3.0-beta.2' 13 '968482ba297138a294ec9439b2f8c80cb01e2e44d9b9705e292be547bea7b62f'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -29,10 +63,12 @@ wake() {
 }
 probe() {
     local target="$1" case_name="$2" argument="$3" report="$4"
+    local extra=()
+    if [[ -n "${5:-}" ]]; then extra=(-e previousBetaVersion "$5"); fi
     wake
     if ! timeout 85s adb shell am instrument -w \
         -e class "dev.mishakov.podcastprototype.$case_name" \
-        -e "$argument" true "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/$report-diagnostics.txt" ||
+        -e "$argument" true "${extra[@]}" "$target.test/androidx.test.runner.AndroidJUnitRunner" > "$proof/$report-diagnostics.txt" ||
         ! grep -F 'OK (1 test)' "$proof/$report-diagnostics.txt"; then
         cat "$proof/$report-diagnostics.txt"
         adb logcat -d -b crash > "$proof/$report-crash-diagnostics.txt" 2>&1 || true
@@ -75,42 +111,84 @@ import sqlite3
 import sys
 
 with sqlite3.connect(pathlib.Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True) as db:
-    assert db.execute('PRAGMA user_version').fetchone() == (3,)
+    assert db.execute('PRAGMA user_version').fetchone() == (5,)
     assert db.execute('PRAGMA quick_check').fetchone() == ('ok',)
-    assert db.execute('SELECT name FROM podcasts').fetchall() == [('CI Migration',)]
-    assert db.execute('SELECT name,lastMs,touched,description,listened FROM episodes').fetchall() == [
-        ('CI PCM', 8765, 1700000001000, '', 0)
+    assert db.execute('SELECT name,artwork FROM podcasts').fetchall() == [('CI Migration', '')]
+    assert db.execute('SELECT name,lastMs,touched,description,listened,artwork FROM episodes').fetchall() == [
+        ('CI PCM', 8765, 1700000001000, '', 0, '')
     ]
 print('PASS installed launcher reads the historical v1 schema and migrates position without losing data.')
 PY
 
-# Prove the current release identity by running both real APK cores with a
-# shared disposable signer; do not store credentials or the CI key in GitHub.
+# Use only a runner disposable certificate. Never read a production keystore
+# or create/sign a publishable release here.
 umask 077
-key_dir="$(mktemp -d "$RUNNER_TEMP/castflow-ci-sign.XXXXXX")"
-trap 'rm -rf "$key_dir"' EXIT
-export AC_TEST_KEY_PASSWORD
-AC_TEST_KEY_PASSWORD="$(openssl rand -hex 24)"
-keytool -genkeypair -storetype PKCS12 -keystore "$key_dir/test.p12" \
-    -alias upgrade-fixture -keyalg RSA -keysize 2048 -validity 2 \
-    -dname 'CN=Castflow disposable CI' -storepass:env AC_TEST_KEY_PASSWORD
-sign_fixture() {
-    "$signer" sign --ks "$key_dir/test.p12" --ks-key-alias upgrade-fixture \
-        --ks-pass env:AC_TEST_KEY_PASSWORD --out "$2" "$1"
+report="$RUNNER_TEMP/castflow-debug-signing-report.txt"
+debug_field() {
+    awk -v key="$1: " '
+        /^Variant: / { debug = ($0 == "Variant: debug"); next }
+        debug && index($0, key) == 1 { print substr($0, length(key) + 1); exit }
+    ' "$report"
 }
-sign_fixture "$previous" "$proof/prior-fixture.apk"
+fixture_key="$(debug_field Store)"
+fixture_alias="$(debug_field Alias)"
+debug_fingerprint="$(cert "$candidate")"
+reported_fingerprint="$(debug_field SHA-256 | tr -d ':\r' | tr '[:upper:]' '[:lower:]')"
+[[ "$debug_fingerprint" =~ ^[0-9a-f]{64}$ && "$debug_fingerprint" != "$production_fingerprint" ]] ||
+    { echo 'Expected a disposable debug APK certificate, not production'; exit 1; }
+if [[ -n "$fixture_key" && -f "$fixture_key" ]]; then
+    [[ "$fixture_key" == /* && "${fixture_alias,,}" == androiddebugkey &&
+        "$reported_fingerprint" == "$debug_fingerprint" ]] ||
+        { echo 'Gradle debug signing report does not match the debug APK'; exit 1; }
+    fixture_key="$(realpath -e -- "$fixture_key")"
+    [[ "$fixture_key" == "$HOME/"* || "$fixture_key" == "$RUNNER_TEMP/"* || "$fixture_key" == "$GITHUB_WORKSPACE/"* ]] ||
+        { echo 'Gradle debug signing store is outside the isolated runner'; exit 1; }
+    sign_args=(--ks "$fixture_key" --ks-key-alias "$fixture_alias" --ks-pass pass:android --key-pass pass:android)
+    fixture_fingerprint="$debug_fingerprint"
+    echo 'PASS reusing the Gradle runner-only test certificate, not production.'
+else
+    # Some hosted images use a debug signer with no reusable signing store.
+    # Create a disposable test key only in this job and never include it in outputs.
+    fixture_dir="$(mktemp -d "$RUNNER_TEMP/castflow-upgrade-test.XXXXXX")"
+    trap 'rm -f -- "$fixture_dir/lab.p12"; rmdir -- "$fixture_dir"' EXIT
+    export CASTFLOW_LAB_PASS
+    CASTFLOW_LAB_PASS="$(openssl rand -hex 24)"
+    keytool -genkeypair -storetype PKCS12 -keystore "$fixture_dir/lab.p12" \
+        -alias upgrade-lab -keyalg RSA -keysize 2048 -validity 2 \
+        -dname 'CN=Castflow disposable CI' -storepass:env CASTFLOW_LAB_PASS
+    sign_args=(--ks "$fixture_dir/lab.p12" --ks-key-alias upgrade-lab --ks-pass env:CASTFLOW_LAB_PASS)
+    fixture_fingerprint=''
+    echo 'Using a short-lived upgrade-only signer because Gradle reported no available test store.'
+fi
+sign_fixture() {
+    local actual
+    "$signer" sign "${sign_args[@]}" --out "$2" "$1"
+    actual="$(cert "$2")"
+    [[ "$actual" =~ ^[0-9a-f]{64}$ && "$actual" != "$production_fingerprint" ]]
+    if [[ -z "$fixture_fingerprint" ]]; then fixture_fingerprint="$actual"; fi
+    test "$actual" = "$fixture_fingerprint"
+}
+sign_fixture "$previous1" "$proof/prior1-fixture.apk"
+sign_fixture "$previous2" "$proof/prior2-fixture.apk"
+sign_fixture "$previous3" "$proof/prior3-fixture.apk"
+sign_fixture "$previous4" "$proof/prior4-fixture.apk"
+sign_fixture "$previous5" "$proof/prior5-fixture.apk"
+sign_fixture "$previous6" "$proof/prior6-fixture.apk"
+sign_fixture "$previous7" "$proof/prior7-fixture.apk"
+sign_fixture "$previous8" "$proof/prior8-fixture.apk"
+sign_fixture "$previous9" "$proof/prior9-fixture.apk"
+sign_fixture "$previous10" "$proof/prior10-fixture.apk"
+sign_fixture "$previous11" "$proof/prior11-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
-test "$(cert "$proof/prior-fixture.apk")" = "$(cert "$proof/current-fixture.apk")"
-test "$(cert "$proof/beta-probe.apk")" = "$(cert "$proof/current-fixture.apk")"
-test "$(cert "$previous")" != "$(cert "$proof/current-fixture.apk")"
 
-# The old signed user build and the candidate must have the same application
-# ID. Android must reject a mismatched-signer update, not install a second app.
-adb install --no-incremental "$previous"
-incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
-printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
-adb uninstall "$beta" >/dev/null
+# Android must reject a wrong-signer update over each untouched production APK.
+for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11"; do
+    adb install --no-incremental "$published"
+    incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
+    printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
+    adb uninstall "$beta" >/dev/null
+done
 
 # Fresh release opens a clean profile instead of importing the separate debug package.
 adb install --no-incremental "$proof/current-fixture.apk"
@@ -119,21 +197,51 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Install the exact previous code (re-signed only on this disposable emulator),
-# create a synthetic download and position through its app code, and update in place.
-adb install --no-incremental "$proof/prior-fixture.apk"
+# Seed all eleven exact historical APKs in separate clean emulator profiles. The
+# shared test signature simulates the owner keeping the same production signer;
+# package names, APK payloads, version codes and the in-place update are real.
+for number in 1 2 3 4 5 6 7 8 9 10 11; do
+    case "$number" in
+        10) historical="0.3.0-beta.1" ;;
+        11) historical="0.3.0-beta.2" ;;
+        *) historical="0.2.0-beta.$number" ;;
+    esac
+    adb install --no-incremental "$proof/prior$number-fixture.apk"
+    adb install --no-incremental -t "$proof/beta-probe.apk"
+    probe "$beta" 'PublishedBetaUpgradeProbe#prepareOnActualPreviousBeta' publishedBetaFixture "beta$number-seeded" "$historical"
+    adb install --no-incremental -r "$proof/current-fixture.apk"
+    probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture "beta$number-upgraded"
+    adb shell pm path "$beta" | grep -F 'package:'
+    echo "PASS same-ID $historical to 0.3.0 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    adb uninstall "$beta.test" >/dev/null
+    adb uninstall "$beta" >/dev/null
+done
+
+# Test-only successor. Installation must come from the candidate's system UI.
+sign_fixture app/build-ci-next/outputs/apk/release/app-release-unsigned.apk "$proof/next-fixture.apk"
+adb push "$proof/next-fixture.apk" /data/local/tmp/castflow-next.apk
+adb install --no-incremental "$proof/current-fixture.apk"
 adb install --no-incremental -t "$proof/beta-probe.apk"
-probe "$beta" 'PublishedBetaUpgradeProbe#prepareOnActualPreviousBeta' publishedBetaFixture beta1-seeded
-adb install --no-incremental -r "$proof/current-fixture.apk"
-probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture beta1-upgraded
+wake
+timeout 135s adb shell am instrument -w \
+    -e class "dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe#installNextVerifiedFixture" \
+    -e publishedBetaFixture true "$beta.test/androidx.test.runner.AndroidJUnitRunner" \
+    | tee "$proof/installer-diagnostics.txt" || true
+grep -F 'AC010 verified download' "$proof/installer-diagnostics.txt"
+for attempt in {1..20}; do
+    if adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=0\.3\.1[[:space:]]*$'; then break; fi
+    sleep 1
+done
+adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=0\.3\.1[[:space:]]*$'
+adb shell dumpsys package "$beta" | grep -F 'versionCode=15 '
+echo 'PASS AC010 installed the signed successor through Android system confirmation'
+adb uninstall "$beta.test" >/dev/null
+adb uninstall "$beta" >/dev/null
 
 # The other package, its storage and the synthetic legacy profile still exist independently.
 adb shell pm path "$package" | grep -F 'package:'
-adb shell pm path "$beta" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS same-ID beta.1 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped.'
-adb uninstall "$beta.test" >/dev/null
-adb uninstall "$beta" >/dev/null
+echo 'PASS standalone debug prototype retained its independent v1 fixture after all eleven beta upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null

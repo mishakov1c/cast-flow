@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.mishakov.podcastprototype
 
-import android.app.AlertDialog
-import android.content.Intent
+import android.app.Dialog
+import android.view.Gravity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -13,11 +13,16 @@ import android.widget.TextView
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -37,6 +42,76 @@ import org.robolectric.shadows.ShadowAlertDialog
 @LooperMode(LooperMode.Mode.PAUSED)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CastflowScreenshotsTest {
+    @Test fun adaptiveWaveFitsRoundAndRoundedSquareLaunchers() {
+        checkWave(false)
+    }
+
+    @Test
+    @Config(qualifiers = "w392dp-h864dp-night-xxhdpi")
+    fun launcherPreviewUsesNativeResolution() {
+        checkWave(true)
+    }
+
+    private fun checkWave(previewAtNativeDensity: Boolean) {
+        val context = RuntimeEnvironment.getApplication()
+        val icon = requireNotNull(context.getDrawable(R.mipmap.ic_launcher)) as android.graphics.drawable.AdaptiveIconDrawable
+        assertNotNull(icon.monochrome)
+        val foreground = requireNotNull(icon.foreground)
+        val backdrop = requireNotNull(icon.background)
+        // 108 dp canvas, 72 dp mask and a 66 dp safe zone, sampled at 3 pixels per dp.
+        val layer = Bitmap.createBitmap(324, 324, Bitmap.Config.ARGB_8888)
+        try {
+            foreground.setBounds(0, 0, 324, 324)
+            foreground.draw(Canvas(layer))
+            val peak = layer.getPixel(162, 162)
+            assertTrue(android.graphics.Color.alpha(peak) > 240)
+            assertTrue(android.graphics.Color.blue(peak) > android.graphics.Color.red(peak))
+            val ink = android.graphics.Rect()
+            for (y in 0 until 324) for (x in 0 until 324) {
+                val alpha = android.graphics.Color.alpha(layer.getPixel(x, y))
+                if ((x - 162) * (x - 162) + (y - 162) * (y - 162) > 99 * 99)
+                    assertTrue("Foreground clipped at $x,$y", alpha < 128)
+                if (alpha >= 128) ink.union(x, y, x + 1, y + 1)
+            }
+            // Measure visible pixels, not the transparent margins of the square source.
+            // The mdpi resource is resampled to the same 324 px canvas.
+            val tolerance = if (previewAtNativeDensity) 1f else 2f
+            assertEquals("Wave horizontal centre: $ink", 162f, ink.exactCenterX(), tolerance)
+            assertEquals("Wave vertical centre: $ink", 162f, ink.exactCenterY(), tolerance)
+            assertTrue("Unexpected wave size: $ink", ink.width() in 154..163 && ink.height() in 122..131)
+            if (!previewAtNativeDensity) return
+            // The preview is 3 px/dp. An mdpi resource stretched to this size hides edge detail.
+            assertEquals(480, context.resources.displayMetrics.densityDpi)
+            val image = (foreground as android.graphics.drawable.InsetDrawable).drawable
+                as android.graphics.drawable.BitmapDrawable
+            val decoded = requireNotNull(image.bitmap)
+            assertTrue("Wave was enlarged from " + decoded.width + " px", decoded.width >= image.bounds.width())
+            assertTrue(decoded.height >= image.bounds.height())
+            val preview = object : View(context) {
+                override fun onDraw(canvas: Canvas) {
+                    backgroundLayer(canvas, 12f, 108f)
+                    backgroundLayer(canvas, 252f, 50f)
+                }
+                private fun backgroundLayer(canvas: Canvas, left: Float, radius: Float) {
+                    canvas.save()
+                    canvas.translate(left, 12f)
+                    canvas.clipPath(android.graphics.Path().apply {
+                        addRoundRect(0f, 0f, 216f, 216f, radius, radius, android.graphics.Path.Direction.CW)
+                    })
+                    canvas.translate(-54f, -54f)
+                    backdrop.setBounds(0, 0, 324, 324)
+                    backdrop.draw(canvas)
+                    canvas.drawBitmap(layer, 0f, 0f, null)
+                    canvas.restore()
+                }
+            }
+            preview.layout(0, 0, 480, 240)
+            saveImage(preview, "launcher-masks.png")
+        } finally {
+            layer.recycle()
+        }
+    }
+
     private fun descendants(view: View): Sequence<View> = sequence {
         if (view.visibility != View.VISIBLE) return@sequence
         yield(view)
@@ -53,9 +128,14 @@ class CastflowScreenshotsTest {
     }
 
     private fun snapshot(root: View, filename: String) {
-        val directory = System.getProperty("podcast.test.snapshots") ?: return
+        if (System.getProperty("podcast.test.snapshots") == null) return
         shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
         assertTrue(root.width >= 380 && root.height >= 800)
+        saveImage(root, filename)
+    }
+
+    private fun saveImage(root: View, filename: String) {
+        val directory = System.getProperty("podcast.test.snapshots") ?: return
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         try {
             root.draw(Canvas(bitmap))
@@ -70,27 +150,200 @@ class CastflowScreenshotsTest {
     private fun label(root: View, text: String): TextView? = descendants(root).filterIsInstance<TextView>()
         .firstOrNull { it.text.toString() == text }
 
-    @Test fun userFacingNameAndBrowserUseThePrivateCastflowReleasePage() {
-        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+    class UpdateActivity : MainActivity() {
+        val checks = AtomicInteger()
+        val downloadsStarted = AtomicInteger()
+        override fun downloadUpdate(apk: UpdateCheck.Apk, progress: (Int) -> Unit): File {
+            downloadsStarted.incrementAndGet()
+            progress(47)
+            throw java.io.IOException("Synthetic failure")
+        }
+        @Volatile internal var response: (URL) -> ReleaseConnection = { error("Unexpected network request") }
+
+        internal override fun checkForUpdates(version: String): UpdateCheck.Result {
+            checks.incrementAndGet()
+            return UpdateCheck.check(version, response)
+        }
+    }
+
+    private fun aboutFromToolbar(app: MainActivity): Dialog {
+        val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+        if (descendants(root).none { it.contentDescription == "Проверить обновления" }) {
+            assertTrue(descendants(root).first { it.contentDescription == "Настройки" }.performClick())
+        }
+        assertTrue(descendants(root).first { it.contentDescription == "Проверить обновления" }.performClick())
+        return requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+    }
+
+    private fun message(dialog: Dialog) =
+        dialog.findViewById<TextView>(android.R.id.message)?.text.toString()
+
+    private fun awaitStatus(test: () -> Boolean) {
+        repeat(500) {
+            shadowOf(Looper.getMainLooper()).idleFor(20, TimeUnit.MILLISECONDS)
+            if (test()) return
+            Thread.sleep(6)
+        }
+        fail("The expected About status did not appear")
+    }
+
+    @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
+        val version = "0.3.1"
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
+            app.response = { url ->
+                assertEquals(UpdateCheck.STATIC, url.toString())
+                val releases = releaseList(releaseJson("0.2.0-beta.5"), releaseJson(version))
+                ReleaseConnection(url, """{"schemaVersion":1,"repository":"mishakov1c/cast-flow","releases":$releases}""")
+            }
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
-            app.about()
-            val dialog = ShadowAlertDialog.getLatestAlertDialog()
-            assertNotNull(dialog)
-            assertTrue(descendants(dialog.window!!.decorView).filterIsInstance<TextView>()
-                .any { it.text.startsWith("Castflow 0.2.0-beta.2") })
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick())
-            // AlertController posts its button callback to a Handler. Drain
-            // the PAUSED test looper before observing the actual browser intent.
-            shadowOf(Looper.getMainLooper()).idle()
-            val opened = requireNotNull(shadowOf(app).nextStartedActivity) {
-                "The About button did not start the external browser"
-            }
-            assertEquals(Intent.ACTION_VIEW, opened.action)
-            assertTrue(opened.hasCategory(Intent.CATEGORY_BROWSABLE))
-            assertEquals("https://github.com/mishakov1c/cast-flow/releases", opened.dataString)
+            val dialog = aboutFromToolbar(app)
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.3.0 · Стабильный канал"))
+            val check = dialog.requireViewById<TextView>(android.R.id.button1)
+            assertEquals(0, app.downloadsStarted.get())
+            awaitStatus { check.text.toString() == "Скачать APK" }
+            assertTrue(message(dialog).contains("Доступно обновление $version"))
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val close = dialog.requireViewById<TextView>(android.R.id.button2)
+            val root = requireNotNull(dialog.window).decorView
+            val dp = Design(app)
+            assertTrue(check.height >= dp.dp(48) && close.height >= dp.dp(48))
+            assertEquals(close.top, check.top)
+            assertTrue(check.left - close.right >= dp.dp(12))
+            assertTrue(check.width < root.width / 2)
+            saveImage(root, "update-available.png")
+            assertEquals(1, app.checks.get())
+            assertNull(shadowOf(app).nextStartedActivity)
+            assertTrue(check.performClick())
+            awaitStatus { check.text.toString() == "Повторить" }
+            assertEquals(1, app.downloadsStarted.get())
+            assertTrue(check.performClick())
+            awaitStatus { app.downloadsStarted.get() == 2 }
+            assertNull(shadowOf(app).nextStartedActivity)
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun quotaIsVisibleAndMissingApkKeepsTheInstallerBlocked() {
+        val version = "0.3.1"
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+            val app = c.get()
+            app.response = { ReleaseConnection(it, "", 429) }
+            ready(app)
+            val dialog = aboutFromToolbar(app)
+            val button = dialog.requireViewById<TextView>(android.R.id.button1)
+            awaitStatus { message(dialog).contains("ограничил число запросов") }
+            assertEquals("Повторить", button.text.toString())
+            assertNull(shadowOf(app).nextStartedActivity)
+            app.response = { ReleaseConnection(it, releaseList(releaseJson(version, name = "source.zip"))) }
+            assertTrue(button.performClick())
+            awaitStatus { message(dialog).contains("нет проверяемого APK") }
+            assertEquals("Повторить", button.text.toString())
+            assertEquals(0, app.downloadsStarted.get())
+            assertNull(shadowOf(app).nextStartedActivity)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-night-mdpi")
+    fun largeUpdateLabelsStackWithoutColliding() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        try {
+            Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+                val app = c.get()
+                app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.1"))) }
+                ready(app)
+                val dialog = aboutFromToolbar(app)
+                val download = dialog.requireViewById<TextView>(android.R.id.button1)
+                val close = dialog.requireViewById<TextView>(android.R.id.button2)
+                awaitStatus { download.text.toString() == "Скачать APK" }
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                assertTrue(download.top - close.bottom >= Design(app).dp(12))
+                assertTrue(download.width <= (download.parent as View).width)
+                assertEquals(0, app.downloadsStarted.get())
+                saveImage(requireNotNull(dialog.window).decorView, "update-large-font.png")
+                assertTrue(close.performClick())
+                assertEquals(0, app.downloadsStarted.get())
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    @Test fun closingAboutDropsAnInFlightResultAndDoesNotStartAnotherCheck() {
+        val entered = CountDownLatch(1)
+        val interrupted = CountDownLatch(1)
+        Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+            val app = c.get()
+            app.response = {
+                entered.countDown()
+                try {
+                    CountDownLatch(1).await(7, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    interrupted.countDown()
+                }
+                ReleaseConnection(it, releaseList(releaseJson("0.3.1")))
+            }
+            ready(app)
+            val dialog = aboutFromToolbar(app)
+            val check = dialog.requireViewById<TextView>(android.R.id.button1)
+            assertTrue(entered.await(4, TimeUnit.SECONDS))
+            assertFalse(check.isEnabled)
+            assertTrue(dialog.requireViewById<TextView>(android.R.id.button2).performClick())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(interrupted.await(4, TimeUnit.SECONDS))
+            awaitStatus { !dialog.isShowing }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("0.3.1-beta.1"))) }
+            val reopened = aboutFromToolbar(app)
+            awaitStatus { message(reopened) == "Установлена последняя версия" }
+            val window = requireNotNull(reopened.window)
+            assertEquals(Gravity.CENTER, window.attributes.gravity and (Gravity.HORIZONTAL_GRAVITY_MASK or Gravity.VERTICAL_GRAVITY_MASK))
+            assertEquals(View.GONE, reopened.requireViewById<View>(android.R.id.button1).visibility)
+            assertNotNull(label(window.decorView, "Закрыть"))
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+            assertTrue(window.decorView.width > 0 && window.decorView.height > 0)
+            saveImage(window.decorView, "update-current.png")
+            assertEquals(2, app.checks.get())
+            assertNull(shadowOf(app).nextStartedActivity)
+        }
+    }
+
+    private fun checkMiniPlayerTransitions(app: MainActivity, root: View) {
+        val button = descendants(root).single { it.contentDescription == "Воспроизвести" }
+        val mini = requireNotNull(button.parent).parent as View
+        fun bounds(view: View) = Rect().also { assertTrue(view.getGlobalVisibleRect(it)) }
+        fun layout() {
+            app.changed(true)
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        }
+        layout()
+        val initial = bounds(mini) to bounds(button)
+        fun check(action: String) {
+            layout()
+            assertEquals(action, button.contentDescription)
+            assertEquals(initial, bounds(mini) to bounds(button))
+        }
+        app.player.loading = true
+        check("Отменить загрузку")
+        assertNotNull(label(mini, "Загрузка аудио…"))
+        snapshot(root, "mini-loading.png")
+        app.player.loading = false
+        app.player.playing = true
+        check("Пауза")
+        assertNull(label(mini, "Загрузка аудио…"))
+        app.player.playing = false
+        check("Воспроизвести")
+        app.player.playing = true
+        check("Пауза")
+        app.player.playing = false
+        val failure = "Не удалось воспроизвести выпуск. Проверьте подключение к сети."
+        app.player.error = failure
+        layout()
+        assertNotNull(label(mini, failure))
+        app.player.error = null
+        check("Воспроизвести")
     }
 
     @Test fun downloadsAndTheFullPlayerFitOnATallPhone() {
@@ -133,19 +386,252 @@ class CastflowScreenshotsTest {
             val root = requireNotNull(app.findViewById<View>(android.R.id.content))
             app.downloaded()
             assertNotNull(label(root, "Загрузки"))
-            assertEquals(2, descendants(root).filterIsInstance<TextView>().count { it.text == "Скачано" })
+            assertNotNull(label(root, "Скачанные выпуски · 2"))
+            assertEquals(2, descendants(root).count { it.contentDescription?.startsWith("Действия выпуска: ") == true })
+            assertEquals(0, descendants(root).filterIsInstance<TextView>().count { it.text == "Скачано" })
             snapshot(root, "07-downloads-tall.png")
+            checkMiniPlayerTransitions(app, root)
 
             assertTrue(first.same(app.player.episode))
             app.player.setSpeed(14)
             app.fullPlayer()
             shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
             assertNotNull(label(root, "1,4×"))
-            val bottom = requireNotNull(label(root, "Загрузка выпуска"))
-            val bounds = Rect()
-            assertTrue("The current tall illustration must show both full-player actions",
-                bottom.getGlobalVisibleRect(bounds) && bounds.height() == bottom.height)
+            val actions = listOf("Загрузка выпуска. Скачано", "Скорость воспроизведения: 1,4×", "Описание выпуска")
+            for (action in actions) {
+                val target = descendants(root).first { it.contentDescription == action }
+                val bounds = Rect()
+                assertTrue("$action should be visible and tappable", target.isClickable && target.height >= 48 &&
+                    target.getGlobalVisibleRect(bounds) && bounds.height() == target.height)
+            }
             snapshot(root, "08-player-tall.png")
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun compactCoverReservesBothTouchTargetsAndUsesThePlaybackSpeed() {
+        val context = RuntimeEnvironment.getApplication()
+        val ep = Podcast.Episode(Samples.FEED, "Город в наушниках", "Первый трамвай. Как просыпается город",
+            Samples.TRACK, 1437, 4, "Утро в депо.")
+        Library(context).use {
+            it.save(Podcast(Samples.FEED, ep.show, listOf(ep)), false)
+            it.position(ep, 12_000)
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val app = c.get()
+            ready(app)
+            app.player.setSpeed(14)
+            app.fullPlayer()
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val root = app.requireViewById<View>(android.R.id.content)
+            val cover = descendants(root).filterIsInstance<Design.Artwork>().single()
+            assertEquals(cover.width, cover.height)
+            assertTrue(cover.width in 84..300)
+            val speed = descendants(root).first { it.contentDescription == "Скорость воспроизведения: 1,4×" }
+            val about = descendants(root).first { it.contentDescription == "Описание выпуска" }
+            val bounds = Rect()
+            for (action in listOf(speed, about)) {
+                assertTrue(action.getGlobalVisibleRect(bounds))
+                assertEquals(48, bounds.height())
+                assertEquals(34, (action as ViewGroup).getChildAt(0).height)
+                assertTrue(action.width < 150)
+            }
+            assertTrue(speed.performClick())
+            val sheet = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            val controls = requireNotNull(sheet.window).decorView
+            assertEquals(android.view.Gravity.BOTTOM, requireNotNull(sheet.window).attributes.gravity and
+                android.view.Gravity.VERTICAL_GRAVITY_MASK)
+            fun change(label: String) = descendants(controls).first { it.contentDescription == label }.performClick()
+            assertTrue(change("Быстрее"))
+            assertEquals(15, app.player.speedTenths)
+            assertTrue(requireNotNull(label(controls, "2,5×")).performClick())
+            assertEquals(25, app.player.speedTenths)
+            assertFalse(descendants(controls).first { it.contentDescription == "Быстрее" }.isEnabled)
+            assertTrue(change("Медленнее"))
+            assertEquals(24, app.player.speedTenths)
+            assertTrue(requireNotNull(label(controls, "Готово")).performClick())
+            assertNotNull(label(root, "2,4×"))
+            assertTrue(about.performClick())
+            val description = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull(label(requireNotNull(description.window).decorView, ep.description))
+            description.dismiss()
+            app.goBack()
+            assertFalse(app.expanded)
+            assertTrue(ep.same(app.player.episode))
+            assertEquals(24, app.player.speedTenths)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w640dp-h360dp-land-mdpi")
+    fun landscapeCoverUsesTheSpaceBesideLongTitles() {
+        val ep = Podcast.Episode(Samples.FEED, "Город в наушниках", "Длинный заголовок выпуска ".repeat(8),
+            Samples.TRACK, 1437, 4, "Описание")
+        Library(RuntimeEnvironment.getApplication()).use {
+            it.save(Podcast(Samples.FEED, ep.show, listOf(ep)), false)
+            it.position(ep, 12_000)
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val app = c.get()
+            ready(app)
+            app.fullPlayer()
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val root = app.requireViewById<View>(android.R.id.content)
+            val cover = descendants(root).filterIsInstance<Design.Artwork>().single()
+            val title = requireNotNull(label(root, ep.title))
+            val artRect = Rect()
+            val textRect = Rect()
+            assertTrue(cover.getGlobalVisibleRect(artRect))
+            assertTrue(title.getGlobalVisibleRect(textRect))
+            assertTrue(artRect.right <= textRect.left)
+            assertEquals(cover.width, cover.height)
+            val about = descendants(root).first { it.contentDescription == "Описание выпуска" }
+            val bounds = Rect()
+            assertTrue(about.getGlobalVisibleRect(bounds))
+            assertEquals(about.height, bounds.height())
+            assertTrue(about.performClick())
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            assertNotNull(label(requireNotNull(dialog.window).decorView, ep.title))
+            dialog.dismiss()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun narrowSubscriptionHeaderFitsBesideAllThreeActions() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val app = controller.get()
+            ready(app)
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+            val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+            val title = requireNotNull(label(root, "Мои подписки"))
+            assertTrue(title.lineCount > 0)
+            for (i in 0 until title.lineCount) assertEquals(0, requireNotNull(title.layout).getEllipsisCount(i))
+            val controls = listOf("Поиск в подписках", "Добавить подкаст", "Настройки").map { action ->
+                descendants(root).single { it.contentDescription == action }
+            }
+            fun bounds(view: View) = Rect().also { assertTrue(view.getGlobalVisibleRect(it)) }
+            val areas = (listOf(title) + controls).map(::bounds)
+            assertTrue(areas.zipWithNext().all { (left, right) -> left.right <= right.left })
+            assertNotNull(label(root, "Подписки"))
+            saveImage(root, "subscriptions-narrow.png")
+        }
+    }
+
+    @Test fun compactRoutesUseLiveUiWithLocalSearchAndPersistedGrid() {
+        val context = RuntimeEnvironment.getApplication()
+        Library(context).use { store ->
+            listOf("Альфа", "Январь", "Горящий автобус и длинное название подкаста").forEachIndexed { i, title ->
+                val source = "https://example.invalid/feed$i.xml"
+                store.save(Podcast(source, title, listOf(
+                    Podcast.Episode(source, title, "Длинное название выпуска номер ${i + 1}", "https://example.invalid/a$i.mp3", 210,
+                        1_768_000_000_000L + i * 86_400_000),
+                )), false)
+            }
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { c ->
+            val app = c.get()
+            ready(app)
+            val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+            fun click(name: String) = assertTrue(descendants(root).first { it.contentDescription == name }.performClick())
+            snapshot(root, "compact-subscriptions.png")
+            click("Сетка")
+            snapshot(root, "compact-grid.png")
+            fun editors() = descendants(root).filterIsInstance<android.widget.EditText>()
+            fun settle() = shadowOf(Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS)
+            fun rowY() = IntArray(2).also { requireNotNull(label(root, "Январь")).getLocationOnScreen(it) }[1]
+            settle()
+            val initialY = rowY()
+            assertFalse(editors().any())
+            val lens = descendants(root).single { it.contentDescription == "Поиск в подписках" }
+            assertTrue(lens.width >= Design(app).dp(48) && lens.height >= Design(app).dp(48))
+            assertTrue(lens.performClick())
+            settle()
+            assertEquals(initialY, rowY())
+            val field = editors().single()
+            assertTrue(field.hasFocus())
+            snapshot(root, "compact-search.png")
+            field.setText("Январь")
+            shadowOf(Looper.getMainLooper()).idle()
+            assertNotNull(label(root, "Январь"))
+            assertNull(label(root, "Альфа"))
+            click("Январь")
+            assertNotNull(label(root, "Выпуски"))
+            fun checkFilters() {
+                settle()
+                val d = Design(app)
+                val all = requireNotNull(label(root, "Все"))
+                val fresh = requireNotNull(label(root, "Новые"))
+                assertTrue(all.isSelected && !fresh.isSelected)
+                assertTrue(all.foreground != null && fresh.foreground == null)
+                for (tab in listOf(all, fresh)) {
+                    assertTrue(tab.width in d.dp(48)..d.dp(100))
+                    assertTrue(tab.height >= d.dp(48))
+                }
+                val query = editors().single()
+                assertEquals("Поиск по выпускам", query.hint.toString())
+                assertTrue(query.height >= d.dp(48))
+                query.background.setBounds(0, 0, query.width, query.height)
+                assertEquals(d.dp(34), (query.background as android.graphics.drawable.InsetDrawable).drawable!!.bounds.height())
+                query.setText("нет совпадений")
+                assertNotNull(label(root, "Выпуски не найдены."))
+                click("Новые")
+                settle()
+                assertTrue(requireNotNull(label(root, "Новые")).isSelected)
+                assertEquals("нет совпадений", editors().single().text.toString())
+                editors().single().setText("")
+                click("Все")
+                settle()
+            }
+            assertEquals(1, descendants(root).filterIsInstance<TextView>().count { it.text.toString() == "Январь" })
+            checkFilters()
+            click("Сортировка выпусков по дате")
+            assertNotNull(label(root, "Сначала старые"))
+            click("Сортировка выпусков по дате")
+            snapshot(root, "compact-podcast.png")
+            click("Лента")
+            checkFilters()
+            assertEquals(21f, requireNotNull(label(root, "Лента")).textSize, 0.1f)
+            snapshot(root, "compact-feed.png")
+            assertNotNull(label(root, "Длинное название выпуска номер 1"))
+            click("Загрузки")
+            assertNotNull(label(root, "Пока нет загрузок"))
+            snapshot(root, "compact-downloads.png")
+            click("Настройки")
+            assertNotNull(label(root, "Экспорт OPML"))
+            snapshot(root, "compact-settings.png")
+            app.goBack()
+            click("Подписки")
+            assertEquals("Январь", editors().single().text.toString())
+            click("Список")
+            assertEquals("Январь", editors().single().text.toString())
+            assertNull(label(root, "Альфа"))
+            click("Закрыть поиск")
+            settle()
+            assertFalse(editors().any())
+            assertNotNull(label(root, "Альфа"))
+            click("Поиск в подписках")
+            settle()
+            assertTrue(editors().single().text.isEmpty())
+            editors().single().setText("Нет такого подкаста")
+            assertNotNull(label(root, "Подписки не найдены."))
+            app.goBack()
+            settle()
+            assertFalse(app.isFinishing)
+            assertFalse(editors().any())
+            assertNotNull(label(root, "Январь"))
+            val add = descendants(root).first { it.contentDescription == "Добавить подкаст" }
+            assertEquals(Design(app).dp(48), add.layoutParams.width)
+            assertEquals(Design(app).dp(48), add.layoutParams.height)
+            click("Добавить подкаст")
+            val dialog = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+            val sheet = requireNotNull(dialog.window).decorView
+            assertNotNull(label(sheet, "Ссылка на RSS"))
+            assertNotNull(label(sheet, "Импорт OPML"))
+            dialog.dismiss()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(app.adding)
         }
     }
 }

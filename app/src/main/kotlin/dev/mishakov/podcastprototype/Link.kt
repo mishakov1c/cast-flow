@@ -48,6 +48,21 @@ object Link {
         }
     }
 
+    // Optional illustrations require no credentials or nonstandard HTTPS ports.
+    // Recheck the canonical destination on every redirect; reject instead of
+    // upgrading a clear-text link the publisher did not provide as HTTPS.
+    internal fun artwork(value: String?): String {
+        val safe = https(value)
+        if (URI.create(safe).port != -1) throw Problem(Problem.LINK)
+        return safe
+    }
+
+    internal fun artworkOrEmpty(value: String?) = try {
+        artwork(value)
+    } catch (_: Problem) {
+        ""
+    }
+
     fun playable(mime: String?, url: String): Boolean =
         when (mime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)) {
             "audio/mpeg", "audio/mp3", "audio/x-mp3", "audio/x-mpeg",

@@ -10,6 +10,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.util.zip.GZIPOutputStream
 import java.net.HttpURLConnection
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -53,10 +55,14 @@ class DevicePlaybackTest {
                 val root = requireNotNull(app.findViewById<View>(android.R.id.content))
                 assertTrue(app.library.shows.isEmpty())
                 assertFalse(app.player.playing)
-                views(root).filterIsInstance<EditText>().single().setText("http://example.invalid/feed")
-                val button = views(root).filterIsInstance<TextView>().first { it.text.toString() == "Добавить подкаст" }
+                assertTrue(views(root).first { it.contentDescription == "Добавить подкаст" }.performClick())
+                val sheet = android.view.inspector.WindowInspector.getGlobalWindowViews().first {
+                    views(it).filterIsInstance<EditText>().any { field -> field.hint == "https://…" }
+                }
+                views(sheet).filterIsInstance<EditText>().single().setText("http://example.invalid/feed")
+                val button = views(sheet).filterIsInstance<TextView>().first { it.isClickable && it.text.toString() == "Добавить подкаст" }
                 assertTrue(button.performClick())
-                assertTrue(views(root).filterIsInstance<TextView>().any {
+                assertTrue(views(sheet).filterIsInstance<TextView>().any {
                     it.visibility == View.VISIBLE && it.text.toString() == Problem.LINK
                 })
                 assertTrue(app.library.shows.isEmpty())
@@ -161,6 +167,39 @@ class DevicePlaybackTest {
         }
     }
 
+    @Test fun largeCompressedRssUsesAndroidSaxAndDoesNotOpenEnclosures() {
+        val feed = "https://fixture.invalid/large.xml"
+        val track = "https://fixture.invalid/1.mp3"
+        val requests = AtomicInteger()
+        val payload = ByteArrayOutputStream().also { bytes ->
+            GZIPOutputStream(bytes).use { zip ->
+                zip.write(("<rss version='2.0'><channel><title>Fixture</title>" +
+                    "<item><title>Only audio metadata</title><enclosure type='audio/mpeg' url='$track'/></item>").toByteArray())
+                val chunk = ByteArray(16 * 1024) { 'x'.code.toByte() }
+                val prefix = "<extra><![CDATA[".toByteArray()
+                val suffix = "]]></extra>".toByteArray()
+                repeat(640) { zip.write(prefix); zip.write(chunk); zip.write(suffix) }
+                zip.write("</channel></rss>".toByteArray())
+            }
+        }.toByteArray()
+        val transport = Transport(Transport.Connector { url ->
+            assertEquals(feed, url.toString())
+            requests.incrementAndGet()
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "application/rss+xml"
+                override fun getContentEncoding() = "gzip"
+                override fun getContentLengthLong() = payload.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(payload)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        assertEquals(track, transport.feed(feed).episodes.single().audio)
+        assertEquals(1, requests.get())
+    }
+
     @Test fun anUnavailableAutoNextFileNeverStartsNetwork() {
         val hits = AtomicInteger()
         val net = Transport(Transport.Connector {
@@ -237,7 +276,7 @@ class DevicePlaybackTest {
                 await("Library did not open") { it.ready }
                 scenario.onActivity { app ->
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-                    assertTrue(views(root).any { it.contentDescription == "О приложении" })
+                    assertTrue(views(root).any { it.contentDescription == "Настройки" })
                     assertFalse(app.player.playing)
                     app.requestDownload(episode, fixture)
                     app.requestDownload(episode, fixture)
@@ -248,7 +287,7 @@ class DevicePlaybackTest {
                 scenario.onActivity { app ->
                     app.downloaded()
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-                    assertTrue(views(root).filterIsInstance<TextView>().any { it.text == "Скачано" })
+                    assertTrue(views(root).filterIsInstance<TextView>().any { it.text == "Скачанные выпуски · 1" })
                     app.player.setSpeed(10)
                     app.play(episode) // the actual feed/media host is deliberately nonexistent
                 }

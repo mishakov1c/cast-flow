@@ -29,7 +29,13 @@ internal class PlaybackRuntime private constructor(private val context: Context)
     internal data class Start(val ticket: String, val network: Transport)
     val store = Library(context)
     val disk = Executors.newSingleThreadExecutor()
-    private data class Watcher(val persistenceError: () -> Unit, val listenedChanged: (Podcast.Episode, Boolean) -> Unit)
+    // Main thread invalidates old HTTP work before entering the library.
+    @Volatile var feedGeneration = 0L
+    @Volatile var feedTransport = Transport()
+    // Accessed only on the shared disk executor, after the refresh transaction.
+    var feedRevision = 0L
+    private data class Watcher(val persistenceError: () -> Unit, val listenedChanged: (Podcast.Episode, Boolean) -> Unit,
+                               val blocksRefresh: () -> Boolean)
     private val watchers = linkedMapOf<Playback.Listener, Watcher>()
     private val main = Handler(Looper.getMainLooper())
     private val downloads = EpisodeDownloads.get(context)
@@ -78,9 +84,12 @@ internal class PlaybackRuntime private constructor(private val context: Context)
         saveSpeed = { preferences.edit().putInt("speed10", it).apply() },
         onFinished = ::completed)
 
-    fun watch(listener: Playback.Listener, persistenceError: () -> Unit, listenedChanged: (Podcast.Episode, Boolean) -> Unit) {
-        watchers[listener] = Watcher(persistenceError, listenedChanged)
+    fun watch(listener: Playback.Listener, persistenceError: () -> Unit,
+              listenedChanged: (Podcast.Episode, Boolean) -> Unit, blocksRefresh: () -> Boolean) {
+        watchers[listener] = Watcher(persistenceError, listenedChanged, blocksRefresh)
     }
+
+    fun canRefreshFeeds() = watchers.values.none { it.blocksRefresh() }
 
     fun updateLibrary(state: Library.State) { library = state }
 

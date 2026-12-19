@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep the same 63.5% square layer. The visible wave is 6 px below centre in the 1254 px asset. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/castflow_wave"
+    android:insetLeft="18.25%"
+    android:insetRight="18.25%"
+    android:insetTop="17.95%"
+    android:insetBottom="18.55%" />

@@ -2,11 +2,17 @@
 package dev.mishakov.podcastprototype
 
 import android.app.AlertDialog
+import android.app.Dialog
+import android.content.ClipboardManager
+import android.view.WindowManager
 import android.content.ClipData
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
+import android.os.Bundle
 import android.text.InputType
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.DragEvent
 import android.view.Gravity
 import android.view.View
@@ -43,11 +49,90 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
     }
 
+    private val display = app.getSharedPreferences("compact-ui", android.content.Context.MODE_PRIVATE)
+    private var grid = display.getBoolean("subscription-grid", false)
+    private var byName = display.getBoolean("subscription-name-order", false)
+    private val queries = mutableMapOf<String, String>()
+    private val episodeAscending = mutableSetOf<String>()
+    private data class Anchor(val y: Int, val limit: Int, val row: String?, val offset: Int)
+    private val shelfPositions = mutableMapOf<String, Anchor>()
+    private val anchors = linkedMapOf<String, View>()
+    private fun rowY(target: View): Int {
+        var current: View? = target
+        var y = 0
+        while (current != null && current !== scroll) { y += current.top; current = current.parent as? View }
+        return y
+    }
+    private fun anchor(): Anchor {
+        val y = scroll?.scrollY ?: 0
+        val hit = anchors.entries.firstOrNull { rowY(it.value) + it.value.height > y }
+        return Anchor(y, limit, hit?.key, if (hit == null) 0 else y - rowY(hit.value))
+    }
+    private var deferredAnchor: Anchor? = null
+    fun saveUiState(out: Bundle) {
+        if (app.expanded) {
+            history.peekFirst()?.let { shelfPositions[routeKey()] = it }
+        } else if (!app.adding && !app.settingsOpen) shelfPositions[routeKey()] = anchor()
+        out.putBundle("compact-positions", Bundle().apply {
+            shelfPositions.entries.toList().takeLast(50).forEach { (k, a) ->
+                putBundle(k, Bundle().apply {
+                    putInt("y", a.y); putInt("limit", a.limit); putString("row", a.row); putInt("offset", a.offset)
+                })
+            }
+        })
+        out.putBundle("compact-query", Bundle().apply { queries.entries.toList().takeLast(50).forEach { (k,v) -> putString(k,v.take(500)) } })
+        out.putStringArrayList("compact-episode-sort", ArrayList(episodeAscending.take(50)))
+    }
+    fun readUiState(from: Bundle?) {
+        from?.getBundle("compact-positions")?.let { saved ->
+            saved.keySet().forEach { k -> saved.getBundle(k)?.let {
+                shelfPositions[k] = Anchor(it.getInt("y"), it.getInt("limit", PAGE), it.getString("row"), it.getInt("offset"))
+            } }
+        }
+        from?.getBundle("compact-query")?.let { b -> b.keySet().forEach { queries[it] = b.getString(it).orEmpty() } }
+        from?.getStringArrayList("compact-episode-sort")?.let(episodeAscending::addAll)
+    }
+    private fun routeKey() = app.channel ?: when {
+        app.offlineShelf -> "downloads"
+        app.timeline -> "feed"
+        else -> "subscriptions"
+    }
+
+    fun rememberShelf() {
+        if (app.channel == null && !app.expanded && !app.adding) shelfPositions[routeKey()] = anchor()
+    }
+
+    fun restorePlayer() {
+        shelfPositions[routeKey()]?.let { history.push(it) }
+        show(0)
+    }
+
+    fun restoreShelf() {
+        val a = shelfPositions[routeKey()] ?: Anchor(0, PAGE, null, 0)
+        limit = a.limit
+        deferredAnchor = a
+        show(a.y)
+    }
+
     private val buttons = mutableMapOf<Podcast.Episode, Design.Symbol>()
     private val transfers = mutableMapOf<String, Pair<Podcast.Episode, TextView>>()
-    private val history = ArrayDeque<Pair<Int, Int>>()
+    private val history = ArrayDeque<Anchor>()
+    private var rssSheet: Dialog? = null
+    private var search: SubscriptionSearch? = null
+    private var filterSubscriptions: ((String) -> Unit)? = null
+
+    fun closeSearch() = search?.collapse() == true
     private lateinit var body: LinearLayout
     private var scroll: ScrollView? = null
+    private class RowCover(val view: Design.Artwork, val episode: String, val show: String, val download: Boolean) {
+        val permit = ArtworkPermit()
+        var bound = false
+    }
+    private val rowCovers = mutableListOf<RowCover>()
+    private var coverScan: Runnable? = null
+    private var coversForeground = false
+    private var coversReady = false
+    private var playerDownload: Design.Symbol? = null
     private var panel: PlayerPanel? = null
     private var shownEpisode: Podcast.Episode? = null
     private data class Drag(val key: String)
@@ -74,14 +159,15 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun remember() {
-        history.push((scroll?.scrollY ?: 0) to limit)
+        history.push(anchor())
         limit = PAGE
     }
 
     fun restore() {
-        val (y, size) = history.pollFirst() ?: (0 to PAGE)
-        limit = size
-        show(y)
+        val a = history.pollFirst() ?: Anchor(0, PAGE, null, 0)
+        limit = a.limit
+        deferredAnchor = a
+        show(a.y)
     }
 
     fun reset() {
@@ -90,9 +176,74 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         show(0)
     }
 
-    fun refreshEpisodes() { show(scroll?.scrollY ?: 0) }
+    fun refreshEpisodes() {
+        val a = anchor()
+        deferredAnchor = a
+        show(a.y)
+    }
+
+    fun rowArtworkVisible(visible: Boolean) {
+        coversForeground = visible
+        if (visible) queueCovers()
+        else clearVisibleCovers()
+    }
+
+    private fun clearVisibleCovers() {
+        coverScan?.let { scroll?.removeCallbacks(it) }
+        coverScan = null
+        for (cover in rowCovers) {
+            cover.permit.visible = false
+            cover.bound = false
+            cover.view.display(null)
+        }
+    }
+
+    private fun queueCovers(delay: Long = 0) {
+        val viewport = scroll ?: return
+        if (!coversReady || !coversForeground || rowCovers.isEmpty()) return
+        if (delay > 0 && coverScan != null) return
+        coverScan?.let { viewport.removeCallbacks(it) }
+        val pass = Runnable {
+            if (scroll !== viewport) return@Runnable
+            coverScan = null
+            val area = Rect()
+            val visibleViewport = Rect()
+            val screenVisible = coversForeground && viewport.getGlobalVisibleRect(visibleViewport)
+            var retry = false
+            for (cover in rowCovers) {
+                val view = cover.view
+                val shown = screenVisible && view.isShown && view.getGlobalVisibleRect(area) &&
+                    area.intersect(visibleViewport) && area.height() >= maxOf(1, view.height / 3) && area.width() > 0
+                cover.permit.visible = shown
+                if (!shown) {
+                    cover.bound = false
+                    view.display(null)
+                } else if (!cover.bound) {
+                    cover.bound = app.bindRowArtwork(view, cover.episode, cover.show, cover.download, cover.permit)
+                    retry = retry || !cover.bound
+                }
+            }
+            if (retry) queueCovers(250)
+        }
+        coverScan = pass
+        if (delay == 0L) viewport.postOnAnimation(pass)
+        else viewport.postOnAnimationDelayed(pass, delay)
+    }
+
+    private fun rowCover(art: Design.Artwork, episode: String, show: String, download: Boolean): Design.Artwork {
+        if (episode.isNotEmpty() || show.isNotEmpty()) rowCovers.add(RowCover(art, episode, show, download))
+        return art
+    }
 
     fun show(y: Int) {
+        search = null
+        filterSubscriptions = null
+        val restore = deferredAnchor
+        deferredAnchor = null
+        anchors.clear()
+        clearVisibleCovers()
+        rowCovers.clear()
+        coversReady = false
         shell.removeAllViews()
         buttons.clear()
         transfers.clear()
@@ -105,45 +256,62 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val current = app.channel?.let { app.library.shows[it] }
         shownEpisode = app.player.episode
         val expanded = app.expanded && shownEpisode != null
+        playerDownload = null
+        shell.background = if (expanded) android.graphics.drawable.GradientDrawable(
+            android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(d.tint, d.bg, d.bg)
+        ) else null
         when {
-            expanded -> header("Сейчас играет", "down")
-            app.adding -> header("Новый подкаст", "back")
-            current != null -> header("Подкаст", "back", current)
+            expanded -> {
+                val episode = requireNotNull(shownEpisode)
+                val bar = d.line(shell, d.box(true))
+                d.pad(bar, 8, 3)
+                d.add(bar, d.action("down", "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
+                val heading = d.add(bar, d.title("Сейчас играет", 16, d.text, 2), 0, AUTO, 1f)
+                heading.gravity = Gravity.CENTER
+                if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+                playerDownload = d.add(bar, d.action("download", "Загрузка выпуска", d.accent, Color.TRANSPARENT) {
+                    app.episodeActions(episode)
+                }, 48, 48)
+            }
+            app.settingsOpen -> header("Настройки", "back")
+            current != null -> header(null, "back", current)
             else -> header(when {
                 app.offlineShelf -> "Загрузки"
                 app.timeline -> "Лента"
-                else -> "Подписки"
+                else -> "Мои подписки"
             })
         }
         val target = d.add(shell, ScrollView(app), ALL, 0, 1f)
         scroll = target
+        target.setOnScrollChangeListener { _, _, _, _, _ -> if (scroll === target) queueCovers() }
+        target.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> if (scroll === target) queueCovers() }
         target.isVerticalScrollBarEnabled = false
-        body = d.box(false)
-        body.setPadding(d.dp(18), d.dp(8), d.dp(18), d.dp(20))
-        target.addView(body, FrameLayout.LayoutParams(ALL, AUTO))
         if (expanded) {
+            val episode = requireNotNull(shownEpisode)
+            target.isFillViewport = true
+            val layout = PlayerLayout(app, d, app.episodeArtwork(episode, shown = true))
+            target.addView(layout, FrameLayout.LayoutParams(ALL, AUTO))
+            body = layout.controls
             controls.large(body)
-            app.player.episode?.let { episode ->
-                d.gap(body, 12)
-                d.line(body, d.cta("Описание выпуска") { app.describe(episode) })
-                d.gap(body, 6)
-                val status = d.line(body, d.label("", 13, d.muted))
-                transfers[episodeKey(episode)] = episode to status
-                renderTransfer(episode, status)
-                d.line(body, d.cta("Загрузка выпуска") { app.episodeActions(episode) })
-            }
+            val status = d.line(body, d.label("", 13, d.muted))
+            status.gravity = Gravity.CENTER
+            transfers[episodeKey(episode)] = episode to status
+            renderTransfer(episode, status)
         } else {
+            body = d.box(false)
+            body.setPadding(d.dp(12), d.dp(5), d.dp(12), d.dp(12))
+            target.addView(body, FrameLayout.LayoutParams(ALL, AUTO))
             when {
-                app.adding || app.library.shows.isEmpty() -> {
-                    editor()
-                    if (!app.adding) opmlEntry()
-                }
+                app.settingsOpen -> settings()
                 current != null -> {
                     details(current)
                     filterEpisodes(current.episodes, false)
                 }
                 app.offlineShelf -> {
                     val stored = app.library.feed.filter { app.downloads.view(it).mode != TransferMode.NONE }
+                    d.line(body, d.label("Скачанные выпуски · " + stored.count {
+                        app.downloads.view(it).mode == TransferMode.READY
+                    }, 14, d.muted, true))
                     if (stored.isEmpty()) {
                         d.gap(body, 10)
                         d.line(body, d.title("Пока нет загрузок", 22, d.text, 2))
@@ -151,31 +319,55 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                         d.line(body, d.label("Откройте меню выпуска и нажмите «Скачать», чтобы слушать без интернета.", 16, d.muted))
                     } else episodes(app.orderedDownloads(stored), true, true)
                 }
-                app.timeline -> filterEpisodes(app.library.feed, true)
+                app.timeline -> {
+                    message = note()
+                    filterEpisodes(app.library.feed, true)
+                }
                 else -> {
-                    opmlEntry()
-                    app.library.shows.values.forEach(::subscription)
+                    subscriptions()
                 }
             }
-            if (!app.adding) {
+            if (!app.adding && !app.settingsOpen) {
                 controls.small(shell)
-                if (current == null && app.library.shows.isNotEmpty()) navigation()
+                navigation()
             }
         }
         bindPlayer(true)
-        if (y != 0) target.post { target.scrollTo(0, y) }
+        target.post {
+            if (scroll === target) {
+                val entry = restore?.row?.let(anchors::get)
+                val position = if (entry == null) y else (rowY(entry) + (restore?.offset ?: 0)).coerceAtLeast(0)
+                if (position != 0) target.scrollTo(0, position)
+                coversReady = true
+                queueCovers()
+            }
+        }
     }
 
-    private fun header(name: String, back: String? = null, show: Podcast? = null) {
+    private fun header(name: String?, back: String? = null, show: Podcast? = null) {
         val bar = d.line(shell, d.box(true))
-        bar.setPadding(d.dp(if (back == null) 20 else 6), d.dp(8), d.dp(12), d.dp(6))
-        bar.minimumHeight = d.dp(68)
+        bar.setPadding(d.dp(if (back == null) 20 else 6), d.dp(2), d.dp(10), d.dp(2))
+        bar.minimumHeight = d.dp(54)
         if (back != null) {
             d.add(bar, d.action(back, "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
             d.gap(bar, 4)
         }
-        val heading = d.add(bar, d.title(name, if (back == null) 28 else 21, d.text, 2), 0, AUTO, 1f)
-        if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+        if (name == null) {
+            d.add(bar, View(app), 0, 1, 1f)
+        } else {
+            val subscriptions = back == null && !app.timeline && !app.offlineShelf
+            val heading = d.title(name, if (back == null && app.offlineShelf) 28 else 21, d.text, 2)
+            if (subscriptions) {
+                val key = "subscriptions"
+                val field = queryInput(key, "Поиск в подписках") { filterSubscriptions?.invoke(it) }
+                val control = SubscriptionSearch(app, d, heading, field, key in queries) { open ->
+                    if (open) queries.putIfAbsent(key, "") else queries.remove(key)
+                }
+                search = control
+                d.add(bar, control.host, 0, AUTO, 1f)
+            } else d.add(bar, heading, 0, AUTO, 1f)
+            if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+        }
         if (show != null) {
             refresh = d.add(bar, d.action("refresh", "Обновить выпуски", d.accent, Color.TRANSPARENT) {
                 app.request(show.source, true)
@@ -188,11 +380,95 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 }
             }, 48, 48)
         } else if (back == null) {
-            if (app.library.shows.isNotEmpty()) {
-                d.add(bar, d.action("add", "Добавить подкаст", d.buttonText, d.accent, app::addScreen), 48, 48)
+            if (!app.timeline && !app.offlineShelf) {
+                d.add(bar, d.action("add", "Добавить подкаст", d.accent, Color.TRANSPARENT, app::addScreen), 48, 48)
+            } else if (app.timeline) {
+                refresh = d.add(bar, d.action("refresh", "Обновить все подписки", d.accent, Color.TRANSPARENT, app::refreshAll), 48, 48)
             }
-            d.add(bar, d.action("info", "О приложении", d.text, Color.TRANSPARENT, app::about), 48, 48)
+            d.add(bar, d.action("more", "Настройки", d.text, Color.TRANSPARENT, app::settingsScreen), 48, 48)
         }
+    }
+
+    fun closeRssSheet() { rssSheet?.dismiss() }
+
+    fun showRssSheet() {
+        if (rssSheet != null || !::body.isInitialized) return
+        val dialog = Dialog(app)
+        rssSheet = dialog
+        val outer = body
+        val sheet = d.box(false)
+        sheet.background = d.rounded(d.card, 18)
+        d.pad(sheet, 16, 12)
+        val container = ScrollView(app).apply { addView(sheet) }
+        try {
+            body = sheet
+            val row = d.line(sheet, d.box(true))
+            d.add(row, d.title("Добавить подкаст", 21, d.text, 2), 0, AUTO, 1f)
+            d.add(row, d.action("back", "Закрыть панель", d.muted, Color.TRANSPARENT, ::closeRssSheet), 48, 48)
+            editor()
+            val paste = d.line(sheet, d.label("Вставить ссылку", 15, d.accent, true))
+            paste.minHeight = d.dp(48)
+            paste.gravity = Gravity.CENTER_VERTICAL
+            d.tap(paste, Color.TRANSPARENT, 9, "Вставить ссылку из буфера") {
+                val text = app.getSystemService(ClipboardManager::class.java)?.primaryClip
+                    ?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+                if (text.isNullOrBlank()) warning("Нет текстовой RSS-ссылки в буфере.")
+                else address?.setText(text.take(Link.MAX_CHARS + 1))
+            }
+            val opml = d.line(sheet, d.label("Импорт OPML", 15, d.accent, true))
+            opml.minHeight = d.dp(48)
+            opml.gravity = Gravity.CENTER_VERTICAL
+            d.tap(opml, Color.TRANSPARENT, 9, "Импорт OPML") { closeRssSheet(); app.importOpml() }
+        } finally { body = outer }
+        dialog.setContentView(container)
+        dialog.setOnDismissListener {
+            if (rssSheet === dialog) {
+                rssSheet = null
+                address = null
+                message = null
+                submit = null
+                app.rssSheetDismissed()
+            }
+        }
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setGravity(Gravity.BOTTOM)
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
+        dialog.show()
+        dialog.window?.setLayout(ALL, AUTO)
+    }
+
+    private fun settings() {
+        fun group(title: String) { d.gap(body, 8); d.line(body, d.title(title, 16, d.accent, 2)); d.gap(body, 4) }
+        fun item(title: String, action: () -> Unit) {
+            val row = d.line(body, d.box(true))
+            d.pad(row, 12, 4)
+            row.minimumHeight = d.dp(48)
+            d.add(row, d.title(title, 15, d.text, 2), 0, AUTO, 1f)
+            d.add(row, d.symbol("right", d.muted), 24, 24)
+            d.tap(row, d.card, 7, title, action)
+            divider(body)
+        }
+        group("Библиотека")
+        item("Импорт OPML", app::importOpml)
+        item("Экспорт OPML", app::exportOpml)
+        item("Автообновление RSS · " + FeedSchedule.read(app).description()) {
+            app.feedScheduleDialog(d, ::refreshEpisodes)
+        }
+        group("Приложение")
+        item("Проверить обновления", app::updates)
+        item("Репозиторий на GitHub", app::openRepository)
+        item("Лицензии", app::showLicenses)
+        d.gap(body, 18)
+        val row = d.line(body, d.box(true))
+        d.pad(row, 10, 8)
+        val icon = d.add(row, android.widget.ImageView(app), 48, 48)
+        icon.setImageDrawable(app.applicationInfo.loadIcon(app.packageManager))
+        d.gap(row, 10)
+        val labels = d.add(row, d.box(false), 0, AUTO, 1f)
+        d.line(labels, d.title("Castflow", 19, d.text, 1))
+        d.line(labels, d.label(app.currentVersion(), 14, d.muted))
     }
 
     private fun editor() {
@@ -242,7 +518,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
         }
         d.gap(body, 14)
-        d.line(body, d.label("Только RSS 2.0 по HTTPS. Выпуски не начнут играть сами.", 13, d.muted))
+
     }
 
     private fun note() = d.line(body, d.label("", 14, d.error)).apply {
@@ -271,34 +547,129 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         line.post { line.requestRectangleOnScreen(Rect(0, 0, line.width, line.height)) }
     }
 
+    private fun divider(parent: LinearLayout) {
+        d.add(parent, View(app).apply { setBackgroundColor(d.outline); alpha = .42f }, ALL, 1)
+    }
+
+    private fun queryInput(key: String, hint: String, onChange: (String) -> Unit): EditText {
+        val input = EditText(app)
+        input.hint = hint
+        input.contentDescription = hint
+        input.setSingleLine()
+        input.isSaveEnabled = false
+        input.setTextColor(d.text)
+        input.setHintTextColor(d.muted)
+        input.setText(queries[key].orEmpty())
+        input.textSize = 15f
+        input.minHeight = d.dp(48)
+        input.background = d.rounded(d.card, 9)
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        input.imeOptions = EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+        input.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        d.pad(input, 12, 5)
+        input.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val query = s?.toString().orEmpty()
+                queries[key] = query
+                onChange(query)
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        return input
+    }
+
+    private fun subscriptions() {
+        val outer = body
+        lateinit var results: LinearLayout
+        val panel = d.line(body, d.box(true))
+        for ((label, invoke) in listOf(
+            (if (grid) "Список" else "Сетка") to {
+                grid = !grid
+                display.edit().putBoolean("subscription-grid", grid).apply()
+                show(scroll?.scrollY ?: 0)
+            },
+            (if (byName) "По названию" else "По дате добавления") to {
+                byName = !byName
+                display.edit().putBoolean("subscription-name-order", byName).apply()
+                show(0)
+            }
+        )) {
+            val control = d.add(panel, d.label(label, 14, d.accent), 0, 48, 1f)
+            control.gravity = Gravity.CENTER
+            d.tap(control, Color.TRANSPARENT, 9, label, invoke)
+        }
+        fun draw(query: String) {
+            results.removeAllViews()
+            anchors.clear()
+            clearVisibleCovers()
+            rowCovers.clear()
+            val raw = app.library.shows.values.filter { it.title.contains(query.trim(), ignoreCase = true) }
+            val shows = if (byName) raw.sortedWith(compareBy({ it.title.lowercase(Locale.ROOT) }, { it.source })) else raw
+            try {
+                body = results
+                if (shows.isEmpty()) d.line(body, d.label(if (app.library.shows.isEmpty())
+                    "Подписок пока нет. Добавьте подкаст по RSS." else "Подписки не найдены.", 15, d.muted))
+                else if (!grid) shows.forEach(::subscription)
+                else {
+                    val cols = (app.resources.configuration.screenWidthDp / 126).coerceIn(2, 6)
+                    for (group in shows.chunked(cols)) {
+                        val row = d.line(body, d.box(true))
+                        for (show in group) {
+                            val tile = d.add(row, d.box(false), 0, AUTO, 1f)
+                            anchors[show.source] = tile
+                            val edge = ((app.resources.configuration.screenWidthDp - 24) / cols - 12).coerceAtLeast(54)
+                            d.pad(tile, 6, 6)
+                            d.tap(tile, Color.TRANSPARENT, 8, show.title) { app.details(show) }
+                            d.add(tile, rowCover(Design.Artwork(app, show.title, false), "", show.artwork, true), ALL, edge)
+                            d.line(tile, d.title(show.title, 14, d.text, 2))
+                        }
+                        repeat(cols - group.size) { d.add(row, View(app), 0, 1, 1f) }
+                    }
+                }
+            } finally { body = outer; queueCovers() }
+        }
+        filterSubscriptions = ::draw
+        results = d.line(outer, d.box(false))
+        draw(queries["subscriptions"].orEmpty())
+    }
+
     private fun subscription(show: Podcast) {
         val row = d.line(body, d.box(true))
-        d.tap(row, d.card, 22, null) { app.details(show) }
-        d.pad(row, 14, 14)
-        d.add(row, Design.Artwork(app, show.title, false), 64, 64)
-        d.gap(row, 14)
+        anchors[show.source] = row
+        d.tap(row, Color.TRANSPARENT, 8, null) { app.details(show) }
+        d.pad(row, 8, 6)
+        d.add(row, rowCover(Design.Artwork(app, show.title, false), "", show.artwork, true), 48, 48)
+        d.gap(row, 10)
         val names = d.add(row, d.box(false), 0, AUTO, 1f)
         d.line(names, d.title(show.title, 18, d.text, 2))
         d.gap(names, 5)
         d.line(names, d.label(if (show.episodes.isEmpty()) "Обновите, чтобы загрузить выпуски"
             else count(show.episodes.size), 14, d.muted))
         d.add(row, d.symbol("right", d.muted), 24, 24)
-        d.gap(body, 12)
+        divider(body)
     }
 
     private fun details(show: Podcast) {
         val hero = d.line(body, d.box(true))
-        d.add(hero, Design.Artwork(app, show.title, false), 84, 84)
-        d.gap(hero, 16)
+        d.add(hero, app.showArtwork(show), 72, 72)
+        d.gap(hero, 14)
         val names = d.add(hero, d.box(false), 0, AUTO, 1f)
-        d.line(names, d.title(show.title, 21, d.text, 4))
+        val title = d.line(names, d.title(show.title, 20, d.text, 4))
+        if (Build.VERSION.SDK_INT >= 28) title.isAccessibilityHeading = true
         d.gap(names, 7)
         d.line(names, d.label(if (show.episodes.isEmpty()) "Обновите, чтобы загрузить выпуски"
             else count(show.episodes.size), 14, d.muted))
-        d.gap(body, 21)
+        val open = d.line(body, d.label("Описание подкаста", 14, d.accent, true))
+        open.minHeight = d.dp(48)
+        open.gravity = Gravity.CENTER_VERTICAL
+        d.tap(open, Color.TRANSPARENT, 8, "Описание подкаста") {
+            AlertDialog.Builder(app).setTitle(show.title).setMessage(show.description.ifBlank {
+                "Описание ещё не сохранено. Оно появится после обновления RSS, если его предоставляет подкаст."
+            }).setPositiveButton("Закрыть", null).show()
+        }
         message = note()
-        d.line(body, d.title("Выпуски", 19, d.text, 2))
-        d.gap(body, 13)
+        d.line(body, d.title("Выпуски", 17, d.text, 2))
     }
 
     private fun opmlEntry() {
@@ -313,30 +684,105 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val row = d.line(body, d.box(true))
         for ((label, onlyNew) in listOf("Все" to false, "Новые" to true)) {
             val selected = app.newOnly == onlyNew
-            val option = d.add(row, d.label(label, 15, if (selected) d.accent else d.text, selected), 0, 48, 1f)
+            val option = d.add(row, d.label(label, 13, if (selected) d.accent else d.text, selected), AUTO, AUTO)
+            option.minWidth = d.dp(58)
             option.gravity = Gravity.CENTER
             option.isSelected = selected
-            d.tap(option, if (selected) d.tint else Color.TRANSPARENT, 12, label) {
-                app.chooseNewOnly(onlyNew)
+            d.tap(option, Color.TRANSPARENT, 8, label) { app.chooseNewOnly(onlyNew) }
+            d.pad(option, 8, 10)
+            if (selected) {
+                val line = d.rounded(d.accent, 1).apply { setSize(-1, d.dp(2)) }
+                option.foreground = android.graphics.drawable.LayerDrawable(arrayOf(line)).apply {
+                    setLayerGravity(0, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
+                    setLayerInsetBottom(0, d.dp(6))
+                }
+            }
+            if (!onlyNew) d.gap(row, 4)
+        }
+        val outer = body
+        val key = routeKey()
+        if (!showPodcast) {
+            val order = if (key in episodeAscending) "Сначала старые" else "Сначала новые"
+            val sort = d.label(order, 13, d.accent)
+            val config = row.resources.configuration
+            val fits = config.fontScale <= (if (config.screenWidthDp < 360) 1.2f else 1.4f)
+            if (fits) d.add(row, sort, 0, AUTO, 1f)
+            else d.line(body, sort)
+            sort.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            d.tap(sort, Color.TRANSPARENT, 9, "Сортировка выпусков по дате") {
+                if (!episodeAscending.add(key)) episodeAscending.remove(key)
+                show(0)
             }
         }
-        d.gap(body, 10)
-        val filtered = if (app.newOnly) items.filterNot(app.library::listenedTo) else items
-        if (filtered.isEmpty()) {
-            d.line(body, d.label(if (items.isNotEmpty()) "Нет новых выпусков."
-                else "Пока нет выпусков. Обновите подписку, когда будет интернет.", 15, d.muted))
+        lateinit var results: LinearLayout
+        fun draw(query: String) {
+            results.removeAllViews()
+            clearVisibleCovers()
+            rowCovers.clear()
+            buttons.clear()
+            transfers.clear()
+            val q = query.trim()
+            val fresh = if (app.newOnly) items.filterNot(app.library::listenedTo) else items
+            val matching = fresh.filter { it.title.contains(q, true) || showPodcast && it.show.contains(q, true) }
+            val sorted = if (key in episodeAscending) matching.sortedWith(compareBy({ it.published == 0L }, { it.published }))
+                else matching.sortedByDescending { it.published }
+            try {
+                body = results
+                if (sorted.isEmpty()) d.line(body, d.label(when {
+                    q.isNotEmpty() -> "Выпуски не найдены."
+                    items.isNotEmpty() -> "Нет новых выпусков."
+                    else -> "Пока нет выпусков."
+                }, 15, d.muted))
+                episodes(sorted, showPodcast)
+            } finally { body = outer }
+            queueCovers()
+            bindPlayer(true)
         }
-        episodes(filtered, showPodcast)
+        val searchBox = d.line(body, FrameLayout(app))
+        val field = queryInput(key, "Поиск по выпускам", ::draw)
+        // Keep a 48 dp touch target while painting a 34 dp field at normal font scale.
+        val inset = d.dp(7)
+        field.background = android.graphics.drawable.InsetDrawable(d.rounded(d.card, 20), 0, inset, 0, inset)
+        field.setPaddingRelative(d.dp(37), inset, d.dp(12), inset)
+        field.textSize = 14f
+        field.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        searchBox.addView(field, FrameLayout.LayoutParams(ALL, AUTO))
+        val lens = d.symbol("search", d.muted)
+        lens.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        searchBox.addView(lens, FrameLayout.LayoutParams(d.dp(19), d.dp(19), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = d.dp(12)
+        })
+        results = d.line(outer, d.box(false))
+        draw(queries[key].orEmpty())
     }
+
+    private fun episodeDay(episode: Podcast.Episode) = episode.published.takeIf { it > 0 }
+        ?.let { Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate() }
+
+    private fun dayLabel(episode: Podcast.Episode) = episodeDay(episode)?.let {
+        if (it.year == java.time.LocalDate.now().year) date.format(it)
+        else DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru")).format(it)
+    } ?: "Дата не указана"
 
     private fun episodes(items: List<Podcast.Episode>, showPodcast: Boolean, downloaded: Boolean = false) {
         val movable = if (downloaded) app.audio.readyDownloads(items).mapTo(hashSetOf(), ::episodeKey) else emptySet()
         val end = minOf(limit, items.size)
         for (i in 0 until end) {
             val ep = items[i]
+            if (showPodcast && !downloaded && (i == 0 || episodeDay(ep) != episodeDay(items[i - 1]))) {
+                d.line(body, d.title(dayLabel(ep), 15, d.accent, 1)).setPadding(0, d.dp(9), 0, d.dp(4))
+            }
             val row = d.line(body, d.box(true))
-            d.tap(row, d.card, 19, null) { app.play(ep, downloaded) }
-            row.setPadding(d.dp(15), d.dp(14), d.dp(11), d.dp(14))
+            anchors[episodeKey(ep)] = row
+            d.tap(row, Color.TRANSPARENT, 8, null) { app.play(ep, downloaded) }
+            row.setPadding(d.dp(4), d.dp(5), 0, d.dp(5))
+            val showArt = app.library.shows[ep.source]?.artwork.orEmpty()
+            val compactArt = downloaded || app.resources.configuration.screenWidthDp < 360
+            val edge = if (compactArt) 36 else 42
+            if (showPodcast || (ep.artwork.isNotBlank() && ep.artwork != showArt)) {
+                d.add(row, rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, !downloaded), edge, edge)
+                d.gap(row, 7)
+            }
             val labels = d.add(row, d.box(false), 0, AUTO, 1f)
             if (showPodcast) {
                 d.line(labels, d.title(ep.show, 13, d.accent, 1))
@@ -356,7 +802,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 d.line(labels, d.label("Прослушано", 13, d.muted))
             }
             val status = d.line(labels, d.label("", 13, d.muted))
-            status.setPadding(0, d.dp(5), 0, 0)
+            status.setPadding(0, d.dp(2), 0, 0)
+            status.tag = if (downloaded) "offline-transfer" else null
             transfers[episodeKey(ep)] = ep to status
             renderTransfer(ep, status)
             d.gap(row, 6)
@@ -367,7 +814,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 app.episodeActions(ep)
             }, 48, 48)
             if (movable.size > 1 && episodeKey(ep) in movable) dragHandle(row, ep)
-            d.gap(body, 10)
+            divider(body)
         }
         if (end < items.size) d.line(body, d.cta("Ещё выпуски") {
             limit += PAGE
@@ -399,7 +846,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private fun navigation() {
         val nav = d.line(shell, d.box(true))
         nav.setBackgroundColor(d.card)
-        d.pad(nav, 16, 6)
+        d.pad(nav, 10, 2)
         val labels = arrayOf("Подписки", "Лента", "Загрузки")
         val glyphs = arrayOf("subscriptions", "feed", "download")
         val selected = if (app.offlineShelf) 2 else if (app.timeline) 1 else 0
@@ -413,8 +860,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             tab.gravity = Gravity.CENTER
             tab.isSelected = active
             val color = if (active) d.accent else d.muted
-            val icon = d.add(tab, d.symbol(glyphs[i], color), 64, 32)
-            if (active) icon.background = d.rounded(d.tint, 18)
+            val icon = d.add(tab, d.symbol(glyphs[i], color), 44, 25)
+            if (active) icon.background = d.rounded(d.tint, 12)
             d.gap(tab, 3)
             d.add(tab, d.label(name, 13, color, active), AUTO, AUTO)
         }
@@ -438,12 +885,22 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             TransferMode.DOWNLOADING -> if (status.total > 0)
                 "Скачиваем: " + ((status.bytes * 100L / status.total).coerceIn(0L, 100L)) + "%"
                 else "Скачиваем: " + (status.bytes / 1024L) + " КБ"
-            TransferMode.READY -> "Скачано"
+            TransferMode.READY -> if (label.tag == "offline-transfer") "" else "Скачано"
             TransferMode.FAILED -> status.reason.orEmpty().ifBlank { DOWNLOAD_STOPPED }
+        }
+        playerDownload?.let { button ->
+            val icon = when (status.mode) {
+                TransferMode.READY -> "downloaded"
+                TransferMode.QUEUED, TransferMode.DOWNLOADING -> "stop"
+                TransferMode.FAILED -> "refresh"
+                TransferMode.NONE -> "download"
+            }
+            button.set(icon, if (text.isBlank()) "Загрузка выпуска" else "Загрузка выпуска. $text")
         }
         label.setTextColor(if (status.mode == TransferMode.FAILED) d.error else d.muted)
         label.text = text
-        label.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        label.visibility = if (text.isEmpty() || (playerDownload != null && status.mode == TransferMode.READY))
+            View.GONE else View.VISIBLE
     }
 
     fun bindPlayer(structural: Boolean) {

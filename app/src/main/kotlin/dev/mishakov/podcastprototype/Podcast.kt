@@ -3,19 +3,35 @@ package dev.mishakov.podcastprototype
 
 import java.util.Collections
 
-class Podcast(@JvmField val source: String, @JvmField val title: String, items: List<Episode>) {
+class Podcast(
+    @JvmField val source: String,
+    @JvmField val title: String,
+    items: List<Episode>,
+    @JvmField val artwork: String,
+    @JvmField val description: String
+) {
+    constructor(source: String, title: String, items: List<Episode>, artwork: String) : this(source, title, items, artwork, "")
+    // The in-place upgrade probe runs this constructor in the historical APK.
+    constructor(source: String, title: String, items: List<Episode>) : this(source, title, items, "")
+
     @JvmField val episodes: List<Episode> = Collections.unmodifiableList(ArrayList(items))
 
     // Identity is scoped to a feed even when two feeds point to the same file.
-    class Episode @JvmOverloads constructor(
+    class Episode(
         @JvmField val source: String,
         @JvmField val show: String,
         @JvmField val title: String,
         @JvmField val audio: String,
         @JvmField val seconds: Int,
         @JvmField val published: Long,
-        @JvmField val description: String = ""
+        @JvmField val description: String,
+        @JvmField val artwork: String
     ) {
+        @JvmOverloads constructor(
+            source: String, show: String, title: String, audio: String, seconds: Int, published: Long,
+            description: String = ""
+        ) : this(source, show, title, audio, seconds, published, description, "")
+
         fun same(other: Episode?): Boolean = other != null && source == other.source && audio == other.audio
     }
 }

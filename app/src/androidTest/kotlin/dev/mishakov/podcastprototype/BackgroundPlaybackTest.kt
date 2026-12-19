@@ -86,9 +86,15 @@ class BackgroundPlaybackTest {
     }
 
     private fun assertForegroundStatus(): Notification {
+        val expectedActions = listOf("Назад на 15 секунд", "Пауза", "Вперёд на 30 секунд")
+        // MediaSession playback state and the platform notification are applied independently.
+        // Keep the exact action/title assertion, but wait for the playing notification to arrive.
+        waitFor("Foreground playback notification did not expose the pause action") {
+            controls()?.actions?.map { it.title.toString() } == expectedActions
+        }
         val notification = requireNotNull(controls())
         assertTrue(notification.flags and Notification.FLAG_FOREGROUND_SERVICE != 0)
-        assertEquals(listOf("Назад на 15 секунд", "Пауза", "Вперёд на 30 секунд"),
+        assertEquals(expectedActions,
             notification.actions.map { it.title.toString() })
         assertEquals(Notification.CATEGORY_TRANSPORT, notification.category)
         assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
@@ -206,6 +212,25 @@ class BackgroundPlaybackTest {
                     controls()?.flags?.and(Notification.FLAG_FOREGROUND_SERVICE) == 0
                 }
 
+                try {
+                    waitFor("Paused notification did not switch to Play before resume") {
+                        controls()?.actions?.map { it.title.toString() } ==
+                            listOf("Назад на 15 секунд", "Воспроизвести", "Вперёд на 30 секунд")
+                    }
+                } catch (failure: AssertionError) {
+                    val notice = controls()
+                    val actions = notice?.actions?.map { "${it.title}#${it.actionIntent.creatorPackage}" }
+                    val state = controller.playbackState
+                    var runtimeState = ""
+                    onMain {
+                        runtimeState = "playing=${it.player.playing},loading=${it.player.loading},pending=${it.pending}"
+                    }
+                    throw AssertionError(
+                        "Paused controls: flags=${notice?.flags}; actions=$actions; " +
+                            "sessionState=${state?.state}; sessionActions=${state?.actions}; $runtimeState",
+                        failure
+                    )
+                }
                 assertTrue(controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN,
                     KeyEvent.KEYCODE_MEDIA_PLAY, 0)))
                 controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0))

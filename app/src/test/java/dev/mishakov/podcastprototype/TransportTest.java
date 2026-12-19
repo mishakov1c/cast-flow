@@ -5,8 +5,12 @@ import static dev.mishakov.podcastprototype.Samples.*;
 import static org.junit.Assert.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.Arrays;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.net.SocketTimeoutException;
 import java.util.zip.GZIPOutputStream;
 import org.junit.Test;
 
@@ -40,6 +44,99 @@ public class TransportTest {
         });
         assertEquals(1,t.feed(FEED+"?secret").episodes.size());
         assertEquals(2,hits.get());
+    }
+
+    private static byte[] largeGzip(int chunks, boolean complete) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(bytes)) {
+            gz.write(rss("").replace("</channel></rss>", "").getBytes(StandardCharsets.UTF_8));
+            for (int i=0; i<330; i++) gz.write(SONG.replace("1.mp3", "entry" + i + ".mp3").getBytes(StandardCharsets.UTF_8));
+            // A repeating, benign XML field simulates large show/episode notes.
+            // Do not allocate all the decoded data merely to exercise streaming.
+            byte[] filler = new byte[16*1024];
+            Arrays.fill(filler, (byte)'x');
+            byte[] open = "<extra><![CDATA[".getBytes(StandardCharsets.UTF_8);
+            byte[] close = "]]></extra>".getBytes(StandardCharsets.UTF_8);
+            for (int i=0; i<chunks; i++) {
+                gz.write(open);
+                gz.write(filler);
+                gz.write(close);
+            }
+            if (complete) gz.write("</channel></rss>".getBytes(StandardCharsets.UTF_8));
+        }
+        return bytes.toByteArray();
+    }
+
+    private static Transport compressed(byte[] bytes) {
+        return new Transport(url -> {
+            assertEquals(FEED, url.toString());
+            Connection c = new Connection(url, "");
+            c.response = bytes;
+            c.encoding = "gzip";
+            return c;
+        });
+    }
+
+    @Test public void streamsLargeGzipAndRetainsOnlyFirst300PlayableItems() throws Exception {
+        assertTrue(720L * 16 * 1024 > 8L * 1024 * 1024);
+        Podcast show = compressed(largeGzip(720, true)).feed(FEED);
+        assertEquals(300, show.episodes.size());
+        assertEquals("https://media.example.org/entry0.mp3", show.episodes.get(0).audio);
+        assertEquals("https://media.example.org/entry299.mp3", show.episodes.get(299).audio);
+        assertEquals(Problem.XML, assertThrows(Problem.class,
+                () -> compressed(largeGzip(720, false)).feed(FEED)).getMessage());
+    }
+
+    @Test public void enforcesDecodedLimitWhileDistinguishingMalformedAndUnsupportedBodies() throws Exception {
+        assertEquals(Problem.LIMIT, assertThrows(Problem.class,
+                () -> compressed(largeGzip(Rss.MAX_BYTES / (16*1024) + 1, true)).feed(FEED)).getMessage());
+        assertEquals(Problem.XML, assertThrows(Problem.class, () -> compressed(new byte[]{1,2,3}).feed(FEED)).getMessage());
+        Transport html = new Transport(url -> {
+            Connection c = new Connection(url, "<html/>");
+            c.mime = "text/html";
+            return c;
+        });
+        assertEquals(Problem.FORMAT, assertThrows(Problem.class, () -> html.feed(FEED)).getMessage());
+    }
+
+    @Test public void propagatesNetworkTimeoutInsteadOfReportingDamagedXml() {
+        Transport t = new Transport(url -> new Connection(url, rss()) {
+            @Override public InputStream getInputStream() {
+                return new InputStream() {
+                    int offset;
+                    @Override public int read() throws IOException {
+                        if (offset >= response.length / 2) throw new SocketTimeoutException();
+                        return response[offset++] & 0xff;
+                    }
+                    @Override public int read(byte[] out, int start, int count) throws IOException {
+                        if (count == 0) return 0;
+                        out[start] = (byte)read();
+                        return 1;
+                    }
+                };
+            }
+        });
+        SocketTimeoutException timed = assertThrows(SocketTimeoutException.class, () -> t.feed(FEED));
+        assertEquals(Problem.WAIT, Problem.Companion.message(timed, Problem.OFFLINE));
+    }
+
+    @Test public void rejectsDeclarationSplitAcrossReadsAndBoundsSingleAttribute() {
+        Transport t = new Transport(url -> new Connection(url, "<!DOCTYPE rss [<!ENTITY boom 'x'>]>" + rss()) {
+            @Override public InputStream getInputStream() {
+                return new ByteArrayInputStream(response) {
+                    @Override public synchronized int read(byte[] out, int offset, int count) {
+                        return super.read(out, offset, Math.min(count, 1));
+                    }
+                    @Override public synchronized int available() { return 0; }
+                };
+            }
+        });
+        assertEquals(Problem.UNSAFE, assertThrows(Problem.class, () -> t.feed(FEED)).getMessage());
+        char[] oversized = new char[65_540];
+        Arrays.fill(oversized, 'x');
+        Transport giant = new Transport(url -> new Connection(url, rss().replace("<channel>", "<channel extra='"
+                + new String(oversized) + "'>")));
+        assertEquals(Problem.XML_LIMIT, assertThrows(Problem.class, () -> giant.feed(FEED)).getMessage());
     }
 
     @Test public void blocksDowngradeRedirectLoopAndHtml() {

@@ -45,10 +45,11 @@ class OpmlUiTest {
 
     private fun pressMenu(app: MainActivity, position: Int) {
         val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-        assertTrue(views(root).filterIsInstance<TextView>().first { it.text.toString() == "Импорт и экспорт OPML" }.performClick())
-        val list = requireNotNull(ShadowAlertDialog.getLatestAlertDialog().listView)
-        val item = list.adapter.getView(position, null, list)
-        assertTrue(list.performItemClick(item, position, list.adapter.getItemId(position)))
+        if (views(root).none { it is TextView && it.text.toString() == "Импорт OPML" }) {
+            assertTrue(views(root).first { it.contentDescription == "Настройки" }.performClick())
+        }
+        val label = if (position == 0) "Импорт OPML" else "Экспорт OPML"
+        assertTrue(views(root).first { it.contentDescription == label }.performClick())
         shadowOf(Looper.getMainLooper()).idle()
     }
 

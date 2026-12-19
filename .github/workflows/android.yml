@@ -37,18 +37,38 @@ jobs:
       - name: Give this disposable runner access to KVM
         run: sudo chown "$USER" /dev/kvm
 
-      - name: Fetch the signed historical fixture from this private repository
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Fetch pinned signed historical APKs from the public releases
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = 'mishakov1c/cast-flow'
-          mkdir -p "$RUNNER_TEMP/accepted-beta"
-          gh release download v0.2.0-beta.1 --repo "$GITHUB_REPOSITORY" \
-            --pattern 'AwesomeCast-0.2.0-beta.1.apk' --dir "$RUNNER_TEMP/accepted-beta"
-          echo "b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173  $RUNNER_TEMP/accepted-beta/AwesomeCast-0.2.0-beta.1.apk" | sha256sum -c
+          dir="$RUNNER_TEMP/accepted-beta"
+          mkdir -p "$dir"
+          download_baseline() {
+            local version="$1" apk="$2" digest="$3"
+            curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+              --retry 2 --connect-timeout 15 --max-time 90 \
+              --output "$dir/$apk" "https://github.com/mishakov1c/cast-flow/releases/download/v$version/$apk"
+            printf '%s  %s\n' "$digest" "$dir/$apk" | sha256sum -c
+          }
+          download_baseline 0.2.0-beta.1 AwesomeCast-0.2.0-beta.1.apk b8df513782ce8c3a8ec0fa0a3085febd9479c2f26bca66f05622f502d2e96173
+          download_baseline 0.2.0-beta.2 Castflow-0.2.0-beta.2.apk 509cc5fa2b8cd8af2af27b3746445c8da4850e2233b19397089723e9619e3cb1
 
-      - name: Verify playback, historical SQLite, installed beta.1 upgrade and separate debug/production identities
+          download_baseline 0.2.0-beta.3 Castflow-0.2.0-beta.3.apk 709525585105c8cc0cddc0bbef6ef6fd9dbc8ebf6a7bfd327c986360fde66cbf
+
+          download_baseline 0.2.0-beta.4 Castflow-0.2.0-beta.4.apk 8793a2d30974ed1d29ad44c134137867cdf8eec9e1d145ed80a25d3fac6cadb7
+
+          download_baseline 0.2.0-beta.5 Castflow-0.2.0-beta.5.apk ba44881bd762d8d8f18e173b9719c456be2fc2db8a6d5de007225a5fa3d13606
+          download_baseline 0.2.0-beta.6 Castflow-0.2.0-beta.6.apk 702911556a12bfdf4ab7de3c2e56c1f836db11a856eab0ff795ff68dc1528d00
+
+          download_baseline 0.2.0-beta.7 Castflow-0.2.0-beta.7.apk 3bf5ba35a8bbf6d76fe68bff29ac369de6ab90753c70df68a903fe98a4af7c6a
+          download_baseline 0.2.0-beta.8 Castflow-0.2.0-beta.8.apk 55a46ece53e1754100cde3a33913c770978186460378647f798a5d4511953c6e
+          download_baseline 0.2.0-beta.9 Castflow-0.2.0-beta.9.apk cefb125d8548e3679db00d77e6f818c20d328ecf8158fc3c3e85274ba13811ea
+          download_baseline 0.3.0-beta.1 Castflow-0.3.0-beta.1.apk ae5431e9c8f5708cd4e35dad61fbe082506f96d109aea564daf7e79ba2529570
+          download_baseline 0.3.0-beta.2 Castflow-0.3.0-beta.2.apk 968482ba297138a294ec9439b2f8c80cb01e2e44d9b9705e292be547bea7b62f
+      - name: Test static update catalog generator
+        run: python3 -m unittest discover -s tools -p test_build_update_catalog.py
+
+      - name: Verify playback, historical SQLite, upgrades from all eleven published betas, and separate package identities
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
@@ -63,9 +83,12 @@ jobs:
           emulator-boot-timeout: 360
           disable-animations: true
           script: |
-            gradle --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe,dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe :app:connectedDebugAndroidTest :app:assembleRelease
-            gradle --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
+            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true -Pandroid.testInstrumentationRunnerArguments.notClass=dev.mishakov.podcastprototype.UpgradeLaunchProbe,dev.mishakov.podcastprototype.BetaLaunchProbe,dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe,dev.mishakov.podcastprototype.CompactUiDeviceScreenshots :app:connectedDebugAndroidTest :app:assembleRelease
+            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
+            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:signingReport > "$RUNNER_TEMP/castflow-debug-signing-report.txt"
+            gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -PciNextFixture=true :app:assembleRelease
             bash tools/ci_verify_beta_upgrade.sh
+            bash tools/ci_capture_compact_ui.sh
 
       - name: Require device cases and verify both APK identities
         run: |
@@ -77,10 +100,12 @@ jobs:
               for case in xml.parse(result).iter('testcase'):
                   assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
                   found.add(case.attrib['name'])
-          expected = {'launcherStartsEmptyAndRejectsUnencryptedAddress', 'syntheticRssToAndroidDecoderAndForegroundControls',
+          expected = {'scheduledFeedDispatchAppliesOneNewEpisodeAndStopsWhenDisabled',
+                      'launcherStartsEmptyAndRejectsUnencryptedAddress', 'syntheticRssToAndroidDecoderAndForegroundControls',
                       'explicitDownloadPlaysOfflineAndSpeedAndPositionSurviveReopen',
                       'networkPlaybackSurvivesHomeSleepAndSystemControls',
                       'offlinePlaybackSurvivesDestroyedActivityAtSelectedSpeed',
+                      'largeCompressedRssUsesAndroidSaxAndDoesNotOpenEnclosures',
                       'followsPersistedDownloadOrderAndMarksOnlyFinishedItems',
                       'anUnavailableAutoNextFileNeverStartsNetwork'}
           assert expected <= found, found
@@ -88,12 +113,12 @@ jobs:
           PY
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/verified"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.2.0-beta.2-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.3.0-debug.apk"
           cd "$RUNNER_TEMP/verified"
-          apk=Castflow-0.2.0-beta.2-debug.apk
+          apk=Castflow-0.3.0-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='4' versionName='0.2.0-beta.2'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='14' versionName='0.3.0'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/badging.txt"
           # Read the two manifest integers by value. The human-readable
@@ -109,25 +134,25 @@ jobs:
           wc -c "$apk"
           sha256sum "$apk" | tee SHA256SUMS.txt
 
-      - name: Prepare and verify the unsigned beta input
+      - name: Prepare and verify the unsigned stable input
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/unsigned"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.2-unsigned.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.3.0-unsigned.apk"
           cd "$RUNNER_TEMP/unsigned"
-          apk=Castflow-0.2.0-beta.2-unsigned.apk
+          apk=Castflow-0.3.0-unsigned.apk
           if "$tools/apksigner" verify "$apk"; then exit 1; fi
-          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/beta-badging.txt"
-          grep -F "package: name='dev.mishakov.awesomecast' versionCode='4' versionName='0.2.0-beta.2'" "$RUNNER_TEMP/beta-badging.txt"
-          grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/beta-badging.txt"
-          grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/beta-badging.txt"
-          if grep -q '^application-debuggable' "$RUNNER_TEMP/beta-badging.txt"; then exit 1; fi
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/stable-badging.txt"
+          grep -F "package: name='dev.mishakov.awesomecast' versionCode='14' versionName='0.3.0'" "$RUNNER_TEMP/stable-badging.txt"
+          grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/stable-badging.txt"
+          grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/stable-badging.txt"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/stable-badging.txt"; then exit 1; fi
           analyzer="$(command -v apkanalyzer || echo "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer")"
           test "$("$analyzer" manifest min-sdk "$apk" | tail -n 1)" = 26
           test "$("$analyzer" manifest target-sdk "$apk" | tail -n 1)" = 36
-          "$analyzer" manifest print "$apk" > "$RUNNER_TEMP/verified-beta-manifest.xml"
-          python3 - "$RUNNER_TEMP/verified-beta-manifest.xml" <<'PYMANIFEST'
+          "$analyzer" manifest print "$apk" > "$RUNNER_TEMP/verified-stable-manifest.xml"
+          python3 - "$RUNNER_TEMP/verified-stable-manifest.xml" <<'PYMANIFEST'
           import sys
           import xml.etree.ElementTree as xml
           android = '{http://schemas.android.com/apk/res/android}'
@@ -137,6 +162,9 @@ jobs:
           assert app.get(android+'allowBackup') == 'false'
           assert app.get(android+'usesCleartextTraffic') == 'false'
           assert app.get(android+'debuggable', 'false') == 'false'
+          provider = app.find("provider[@{http://schemas.android.com/apk/res/android}authorities='dev.mishakov.awesomecast.updates']")
+          assert provider is not None and provider.get(android+'exported') == 'false'
+          assert provider.get(android+'grantUriPermissions') == 'true'
           services = app.findall('service')
           for suffix, kind in [('.EpisodeDownloadService', 'dataSync'), ('.EpisodePlaybackService', 'mediaPlayback')]:
               service = next(s for s in services if s.get(android+'name').endswith(suffix))
@@ -145,8 +173,8 @@ jobs:
               actual = service.get(android+'foregroundServiceType')
               assert actual == kind or actual in numeric[kind], actual
           permissions = {perm.get(android+'name') for perm in root.findall('uses-permission')}
-          assert {'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'android.permission.WAKE_LOCK'} <= permissions
-          print('PASS private storage, TLS-only, non-debuggable beta and separate non-exported FGS types.')
+          assert {'android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'android.permission.WAKE_LOCK'} <= permissions
+          print('PASS private storage, TLS-only, non-debuggable stable APK and separate non-exported FGS types.')
           PYMANIFEST
           python3 - "$apk" "$GITHUB_WORKSPACE" <<'PYCOPY'
           import pathlib, sys, zipfile
@@ -180,6 +208,14 @@ jobs:
           path: |
             ${{ runner.temp }}/verified/
             ${{ runner.temp }}/unsigned/
+
+      - name: Preserve actual compact emulator screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Castflow-compact-device-screens
+          path: ${{ runner.temp }}/castflow-native-compact/
+          if-no-files-found: warn
 
   jvm:
     name: JVM, Robolectric and lint gate
@@ -223,12 +259,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/screens"
-          gradle --console=plain -Dpodcast.test.snapshots="$RUNNER_TEMP/screens" \
+          gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -Dpodcast.test.snapshots="$RUNNER_TEMP/screens" \
             :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
           python3 - <<'PY'
           import os, pathlib, xml.etree.ElementTree as xml
           root = pathlib.Path('app/build')
-          required = {'TransportTest': 5, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
+          required = {'ApkUpdateTest': 5, 'UpdateCheckTest': 8, 'FeedRefreshTest': 5, 'TransportTest': 9, 'EpisodeArtworkUiTest': 4, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
                       'LibraryTest': 1, 'PrototypeCompatibilityTest': 6, 'EpisodeDescriptionTest': 4,
                       'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2, 'CastflowScreenshotsTest': 2, 'DownloadOrderTest': 2, 'OpmlTest': 5,
                       'OpmlLibraryTest': 2, 'OpmlUiTest': 1}
@@ -248,8 +284,15 @@ jobs:
           print(f'Lint: {len(errors)} errors, {len(problems)-len(errors)} other findings')
           assert not errors
           shots = list(pathlib.Path(os.environ['RUNNER_TEMP'], 'screens').glob('*.png'))
-          assert len(shots) == 8 and all(s.stat().st_size > 0 for s in shots)
-          assert {'07-downloads-tall.png', '08-player-tall.png'} <= {s.name for s in shots}
+          expected_shots = {'01-empty.png', '02-episodes.png', '03-mini.png', '04-player.png',
+                            '05-timeline.png', '06-reopened.png', '07-downloads-tall.png', '08-player-tall.png',
+                            '09-episode-artwork-synthetic.png', '10-subscriptions-real-artwork-synthetic.png',
+                            '11-timeline-row-artwork-synthetic.png', '12-podcast-row-artwork-synthetic.png',
+                            'compact-subscriptions.png', 'compact-grid.png', 'compact-podcast.png',
+                            'launcher-masks.png', 'compact-search.png', 'mini-loading.png', 'subscriptions-narrow.png',
+                            'compact-feed.png', 'compact-downloads.png', 'compact-settings.png', 'update-current.png',
+                            'update-available.png', 'update-large-font.png'}
+          assert {s.name for s in shots} == expected_shots and all(s.stat().st_size > 0 for s in shots)
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY
 
@@ -276,9 +319,11 @@ jobs:
           - sdk: 28
             image: '28'
             ram: '2048M'
+            gpu: swiftshader_indirect
           - sdk: 37
             image: '37.0'
             ram: '4096M'
+            gpu: software
     env:
       AC_PLAYBACK_SDK: ${{ matrix.sdk }}
     steps:
@@ -297,8 +342,24 @@ jobs:
       - name: Build native test inputs before booting the emulator
         run: |
           sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
-          gradle --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
+          gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
           sudo chown "$USER" /dev/kvm
+      # The emulator action prepends cmdline-tools/latest to PATH. On the
+      # hosted image that points to 12.0, which writes android-0 for 37.0 AVDs.
+      - name: Create API 37 AVD with the pinned command-line tools
+        if: matrix.sdk == 37
+        run: |
+          set -euo pipefail
+          tools="$ANDROID_SDK_ROOT/cmdline-tools/22.0/bin"
+          image='system-images;android-37.0;default;x86_64'
+          "$tools/sdkmanager" --version
+          "$tools/sdkmanager" --install "$image"
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          test ! -e "$ANDROID_AVD_HOME/castflow-api37.avd"
+          printf 'no\n' | "$tools/avdmanager" create avd -n castflow-api37 --package "$image" --device pixel_6
+          grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/castflow-api37.ini"
+
       - name: Run native background media cases (must not skip)
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
@@ -307,9 +368,14 @@ jobs:
           target: default
           ram-size: ${{ matrix.ram }}
           profile: pixel_6
+          avd-name: ${{ matrix.sdk == 37 && 'castflow-api37' || 'test' }}
+          force-avd-creation: ${{ matrix.sdk != 37 }}
+          emulator-options: -no-window -gpu ${{ matrix.gpu }} -no-snapshot -noaudio -no-boot-anim
           emulator-boot-timeout: 480
           disable-animations: true
-          pre-emulator-launch-script: df -h "$HOME"
+          pre-emulator-launch-script: |
+            df -h "$HOME"
+            if [ "$AC_PLAYBACK_SDK" = 37 ]; then grep -Fx 'target=android-37.0' "$ANDROID_AVD_HOME/castflow-api37.ini"; fi
           script: bash tools/ci_background_device.sh
       - name: Keep synthetic playback proof
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -332,23 +398,23 @@ jobs:
           name: Castflow-native-verified-input
           path: ${{ runner.temp }}/combined-inputs
 
-      - name: Verify both private beta inputs
+      - name: Verify both stable inputs
         run: |
           set -euo pipefail
           for kind in verified unsigned; do
             (cd "$RUNNER_TEMP/combined-inputs/$kind"; sha256sum --check SHA256SUMS.txt)
           done
-          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.2.0-beta.2-debug.apk"
-          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.2.0-beta.2-unsigned.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.3.0-debug.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.3.0-unsigned.apk"
           cp -r "$RUNNER_TEMP/combined-inputs/verified" "$RUNNER_TEMP/verified"
           cp -r "$RUNNER_TEMP/combined-inputs/unsigned" "$RUNNER_TEMP/unsigned"
-          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.2-unsigned.apk"
+          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.3.0-unsigned.apk"
           cat "$RUNNER_TEMP/unsigned/SHA256SUMS.txt"
 
-      - name: Save the unsigned private beta input (not for distribution)
+      - name: Save the unsigned stable input (not for distribution)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Castflow-unsigned-beta
+          name: Castflow-unsigned-stable
           path: ${{ runner.temp }}/unsigned/
           if-no-files-found: error
           retention-days: 14

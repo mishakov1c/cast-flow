@@ -2,6 +2,12 @@ plugins { id 'com.android.application' }
 
 // Assemble just a probe APK targeting the release package on the disposable CI runner.
 def isBetaProbe = providers.gradleProperty('ciBetaProbe').getOrElse('false') == 'true'
+// Isolated successor for the one-time CI signing key. Never used as a release input.
+def nextFixture = providers.gradleProperty('ciNextFixture').getOrElse('false') == 'true'
+if (nextFixture) {
+    assert System.getenv('GITHUB_ACTIONS') == 'true' && !isBetaProbe
+    layout.buildDirectory.set(layout.projectDirectory.dir('build-ci-next'))
+}
 if (isBetaProbe) {
     layout.buildDirectory.set(layout.projectDirectory.dir('build-ci-beta-probe'))
 }
@@ -15,8 +21,8 @@ android {
         applicationId = isBetaProbe ? "dev.mishakov.awesomecast" : "dev.mishakov.podcastprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = '0.2.0-beta.2'
+        versionCode = nextFixture ? 15 : 14
+        versionName = nextFixture ? '0.3.1' : '0.3.0'
         manifestPlaceholders = [appLabel: '@string/app_name']
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }

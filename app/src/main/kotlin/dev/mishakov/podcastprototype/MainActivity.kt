@@ -4,10 +4,10 @@ package dev.mishakov.podcastprototype
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Color
 import android.media.AudioManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -26,12 +26,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Network work starts only in response to explicit user actions. */
+/** Manual requests stay independent of the optional scheduled RSS refresh. */
 open class MainActivity : Activity(), Playback.Listener {
-    private companion object {
-        const val RELEASES = "https://github.com/mishakov1c/cast-flow/releases"
-    }
-
     private val requests = Executors.newFixedThreadPool(2)
     private val ui = Handler(Looper.getMainLooper())
     private val operation = AtomicInteger()
@@ -39,6 +35,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private val store get() = audio.store
     private val disk get() = audio.disk
     private lateinit var transport: Transport
+    private lateinit var artwork: ArtworkLoader
     internal lateinit var audio: PlaybackRuntime
         private set
     private lateinit var screen: Screen
@@ -50,6 +47,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private val transferChanged: (String, Boolean) -> Unit = { id, structural ->
         if (!disposed && visible && ready) screen.bindDownload(id, structural)
     }
+    private var seenFeedRevision = 0L
     private var disposed = false
     private var visible = false
     private var saving = false
@@ -66,6 +64,8 @@ open class MainActivity : Activity(), Playback.Listener {
     var adding = false
         private set
     var expanded = false
+        private set
+    var settingsOpen = false
         private set
     var fetching = false
         private set
@@ -114,30 +114,51 @@ open class MainActivity : Activity(), Playback.Listener {
 
         audio = PlaybackRuntime.get(this)
         transport = createTransport()
+        artwork = ArtworkLoader(this, transport)
         downloads = EpisodeDownloads.get(this)
         screen = Screen(this, shell, design)
+        screen.readUiState(state)
+        timeline = state?.getBoolean("castflow-timeline") == true
+        offlineShelf = state?.getBoolean("castflow-offline") == true
+        settingsOpen = state?.getBoolean("castflow-settings") == true
+        channel = state?.getString("castflow-channel")
         opml = OpmlUi(this, store, disk) { updated ->
             replaceLibrary(updated)
             if (ready) screen.refreshEpisodes()
         }
         newOnly = getSharedPreferences("episodes", MODE_PRIVATE).getBoolean("new-only", false)
         screen.loading()
-        audio.watch(this, ::positionWriteFailed, ::listenedChanged)
+        audio.feedGeneration++
+        audio.watch(this, ::positionWriteFailed, ::listenedChanged) { !ready || visible || fetching || saving }
         disk.execute {
             try {
                 val current = store.load()
+                val revision = audio.feedRevision
                 downloads.prune(current.feed)
                 post {
+                    seenFeedRevision = revision
                     ready = true
                     replaceLibrary(current)
-                    // Restore selection, never playback or a network request.
+                    // Restore selection without refreshing a feed or starting playback.
                     audio.restore(current)
-                    screen.show(0)
+                    if (channel?.let { !current.shows.containsKey(it) } == true) channel = null
+                    expanded = state?.getBoolean("castflow-player") == true && player.episode != null
+                    if (expanded) screen.restorePlayer() else screen.restoreShelf()
                 }
             } catch (_: RuntimeException) {
                 post { screen.storageError(::recreate) }
             }
         }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putBoolean("castflow-timeline", timeline)
+        out.putBoolean("castflow-offline", offlineShelf)
+        out.putBoolean("castflow-player", expanded)
+        out.putBoolean("castflow-settings", settingsOpen)
+        out.putString("castflow-channel", channel)
+        if (::screen.isInitialized && ready) screen.saveUiState(out)
     }
 
     private fun post(action: () -> Unit) {
@@ -147,6 +168,10 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
+        audio.feedGeneration++
+        if (ready) reloadBackgroundChanges()
+        artwork.visible = true
+        screen.rowArtworkVisible(true)
         downloads.addListener(transferChanged)
         if (ready) {
             screen.bindDownload("", true)
@@ -154,14 +179,36 @@ open class MainActivity : Activity(), Playback.Listener {
         }
     }
 
+    private fun reloadBackgroundChanges() {
+        val seen = seenFeedRevision
+        disk.execute {
+            val revision = audio.feedRevision
+            if (revision == seen) return@execute
+            val current = try { store.load() } catch (_: RuntimeException) { return@execute }
+            post {
+                if (visible && !saving && !fetching && !adding && seenFeedRevision < revision) {
+                    seenFeedRevision = revision
+                    replaceLibrary(current)
+                    screen.refreshEpisodes()
+                }
+            }
+        }
+    }
+
     override fun onStop() {
         visible = false
+        artwork.visible = false
+        screen.rowArtworkVisible(false)
         downloads.removeListener(transferChanged)
+        updateDialog?.onStop()
         super.onStop()
     }
 
     override fun onDestroy() {
         disposed = true
+        updateDialog?.close()
+        playerSheet?.dismiss()
+        artwork.close()
         cancel()
         audio.unwatch(this)
         requests.shutdownNow()
@@ -186,9 +233,9 @@ open class MainActivity : Activity(), Playback.Listener {
                 expanded = false
                 screen.restore()
             }
-            adding -> {
-                adding = false
-                dismissKeyboard()
+            adding -> screen.closeRssSheet()
+            settingsOpen -> {
+                settingsOpen = false
                 screen.restore()
             }
             channel != null -> {
@@ -196,6 +243,7 @@ open class MainActivity : Activity(), Playback.Listener {
                 screen.restore()
             }
             timeline || offlineShelf -> section(false)
+            screen.closeSearch() -> return
             else -> finish()
         }
     }
@@ -212,16 +260,19 @@ open class MainActivity : Activity(), Playback.Listener {
     private fun openShelf(feed: Boolean, offline: Boolean) {
         if (!ready || fetching || saving) return
         dismissKeyboard()
+        screen.rememberShelf()
         timeline = feed
         offlineShelf = offline
         expanded = false
         adding = false
+        settingsOpen = false
         channel = null
-        screen.reset()
+        screen.restoreShelf()
     }
 
     fun details(show: Podcast) {
         if (fetching || saving) return
+        dismissKeyboard()
         screen.remember()
         channel = show.source
         screen.show(0)
@@ -229,9 +280,70 @@ open class MainActivity : Activity(), Playback.Listener {
 
     fun addScreen() {
         if (fetching || saving) return
-        screen.remember()
         adding = true
+        screen.showRssSheet()
+    }
+
+    internal fun rssSheetDismissed() {
+        if (adding && fetching && !saving) cancel()
+        adding = false
+    }
+
+    fun settingsScreen() {
+        if (!ready || fetching || saving) return
+        dismissKeyboard()
+        screen.remember()
+        settingsOpen = true
         screen.show(0)
+    }
+
+    internal fun importOpml() = opml.importDocument()
+    internal fun exportOpml() = opml.exportDocument()
+    internal fun openRepository() {
+        val uri = android.net.Uri.parse("https://github.com/mishakov1c/cast-flow")
+        try { startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)) }
+        catch (_: android.content.ActivityNotFoundException) { toast("Браузер недоступен.") }
+    }
+
+    internal fun refreshAll() {
+        if (!timeline || saving) return
+        if (fetching) { cancel(); screen.busy(false); return }
+        val feeds = library.shows.keys.toList()
+        if (feeds.isEmpty()) { screen.warning("Нет подписок для обновления."); return }
+        val id = operation.incrementAndGet()
+        val playing = player.episode
+        fetching = true
+        screen.busy(true)
+        feedRequest = requests.submit worker@ {
+            var successes = 0
+            for (source in feeds) {
+                if (Thread.currentThread().isInterrupted || operation.get() != id) break
+                try {
+                    val updated = transport.feed(source)
+                    if (operation.get() != id) break
+                    disk.submit {
+                        if (operation.get() == id) store.save(updated, true) { downloads.retain(it) || it.same(playing) }
+                    }.get()
+                    if (operation.get() == id) successes++
+                } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
+                catch (_: Exception) { /* Other subscriptions stay independent. */ }
+            }
+            if (operation.get() != id) return@worker
+            try {
+                val updated = disk.submit<Library.State> { store.load() }.get()
+                post {
+                    if (operation.get() == id) {
+                        fetching = false
+                        screen.busy(false)
+                        replaceLibrary(updated)
+                        screen.refreshEpisodes()
+                        if (successes == 0) screen.warning("Не удалось обновить подписки.")
+                        else if (successes < feeds.size) screen.warning("Обновлено: $successes из ${feeds.size} подписок.")
+                        else toast("Подписки обновлены")
+                    }
+                }
+            } catch (_: Exception) { failure(id, Problem.DB) }
+        }
     }
 
     fun fullPlayer() {
@@ -285,8 +397,12 @@ open class MainActivity : Activity(), Playback.Listener {
                     fetching = false
                     replaceLibrary(updated)
                     adding = false
+                    screen.closeRssSheet()
                     channel = next.source
-                    screen.reset()
+                    if (refresh) screen.refreshEpisodes() else {
+                        screen.remember()
+                        screen.show(0)
+                    }
                     if (refresh) toast("Выпуски обновлены")
                 }
             } catch (e: Exception) {
@@ -369,7 +485,9 @@ open class MainActivity : Activity(), Playback.Listener {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        opml.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ApkUpdate.SETTINGS || requestCode == ApkUpdate.INSTALL)
+            updateDialog?.returned(requestCode, resultCode)
+        else opml.onActivityResult(requestCode, resultCode, data)
     }
 
     private fun listenedChanged(episode: Podcast.Episode, listened: Boolean) {
@@ -474,6 +592,33 @@ open class MainActivity : Activity(), Playback.Listener {
             }.show()
     }
 
+    internal fun bindRowArtwork(view: Design.Artwork, episode: String, show: String,
+                                download: Boolean, permit: ArtworkPermit): Boolean =
+        artwork.bind(view, episode, show, download = download && visible && !offlineShelf, permit = permit)
+
+    internal fun showArtwork(show: Podcast): Design.Artwork =
+        Design.Artwork(this, show.title, false).also {
+            artwork.bind(it, "", show.artwork, download = !offlineShelf)
+        }
+
+    internal fun episodeArtwork(episode: Podcast.Episode, shown: Boolean): Design.Artwork {
+        val show = library.shows[episode.source]
+        val current = show?.episodes?.firstOrNull { it.same(episode) } ?: episode
+        val mayDownload = shown && !offlineShelf && downloads.view(episode).mode != TransferMode.READY
+        return Design.Artwork(this, episode.show, false).also {
+            artwork.bind(it, current.artwork, show?.artwork.orEmpty(), download = mayDownload)
+        }
+    }
+
+    private var playerSheet: Dialog? = null
+
+    internal fun showPlayerSheet(dialog: Dialog) {
+        playerSheet?.dismiss()
+        playerSheet = dialog
+        dialog.setOnDismissListener { if (playerSheet === dialog) playerSheet = null }
+        dialog.show()
+    }
+
     internal fun describe(episode: Podcast.Episode) {
         val d = Design(this)
         val scroll = ScrollView(this)
@@ -486,31 +631,64 @@ open class MainActivity : Activity(), Playback.Listener {
             setTextIsSelectable(true)
             setPadding(d.dp(24), d.dp(8), d.dp(24), d.dp(16))
         }
-        scroll.addView(copy)
-        AlertDialog.Builder(this).setTitle(episode.title).setView(scroll)
-            .setPositiveButton("Закрыть", null).show()
+        val show = library.shows[episode.source]
+        val current = show?.episodes?.firstOrNull { it.same(episode) } ?: episode
+        val details = d.box(false)
+        if (expanded) {
+            d.pad(d.line(details, d.label(episode.title, 20, d.text, true)), 24, 4)
+            d.pad(d.line(details, d.label(episode.show, 15, d.muted)), 24, 4)
+        }
+        if (current.artwork.isNotEmpty() || !show?.artwork.isNullOrEmpty()) {
+            d.gap(details, 8)
+            val art = d.add(details, episodeArtwork(episode, shown = true), 108, 108)
+            (art.layoutParams as android.widget.LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
+            d.gap(details, 6)
+        }
+        d.line(details, copy)
+        scroll.addView(details)
+        if (expanded) {
+            val content = d.box(false)
+            content.background = d.rounded(d.card, 20)
+            val header = d.line(content, d.box(true))
+            d.pad(header, 16, 8)
+            val dialog = AlertDialog.Builder(this).setView(content).create()
+            d.add(header, d.label("Описание выпуска", 18, d.text, true), 0, Design.AUTO, 1f)
+            d.add(header, d.action("down", "Закрыть", d.muted, Color.TRANSPARENT, dialog::dismiss), 48, 48)
+            d.add(content, scroll, Design.ALL, Design.AUTO, 1f)
+            dialog.window?.apply {
+                setGravity(Gravity.BOTTOM)
+                setBackgroundDrawableResource(android.R.color.transparent)
+            }
+            showPlayerSheet(dialog)
+            dialog.window?.setLayout(Design.ALL, Design.AUTO)
+        } else {
+            AlertDialog.Builder(this).setTitle(episode.title).setView(scroll)
+                .setPositiveButton("Закрыть", null).show()
+        }
     }
 
-    internal fun about() {
-        if (!visible || fetching || saving) return
+    private var updateDialog: UpdateDialog? = null
+
+    internal fun currentVersion(): String = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
+    internal open fun checkForUpdates(version: String) = UpdateCheck.check(version)
+
+    internal open fun downloadUpdate(apk: UpdateCheck.Apk, progress: (Int) -> Unit) =
+        ApkUpdate.download(applicationContext, apk, progress)
+
+    internal fun updates() {
+        if (!visible || fetching || saving || updateDialog != null) return
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        AlertDialog.Builder(this).setTitle("О приложении")
-            .setMessage(getString(R.string.app_name) + " " + version + "\n\n" +
-                "Релизы в приватном репозитории. Браузер откроет список версий; " +
-                "может понадобиться вход в GitHub. Сравните версию здесь с последней на странице.")
-            .setPositiveButton("Проверить в GitHub") { _, _ ->
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(RELEASES)).addCategory(Intent.CATEGORY_BROWSABLE))
-                } catch (_: RuntimeException) {
-                    toast("Не удалось открыть GitHub в браузере.")
-                }
-            }
-            .setNeutralButton("Лицензии") { _, _ -> showLicenses() }
-            .setNegativeButton("Закрыть", null).show()
+        UpdateDialog(this, version, requests, ::checkForUpdates, ::downloadUpdate) { closed ->
+            if (updateDialog === closed) updateDialog = null
+        }.also {
+            updateDialog = it
+            it.show()
+        }
     }
 
-    private fun showLicenses() {
+    internal fun showLicenses() {
         val content = runCatching {
             listOf("THIRD_PARTY_NOTICES.txt", "LICENSE-GPL-3.0.txt").joinToString("\n\n") { path ->
                 assets.open(path).bufferedReader().use { it.readText() }

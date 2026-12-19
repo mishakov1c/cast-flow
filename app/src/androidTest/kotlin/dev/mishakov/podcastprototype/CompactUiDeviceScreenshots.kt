@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.mishakov.podcastprototype
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.widget.ScrollView
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class CompactUiDeviceScreenshots {
+    private val probe = InstrumentationRegistry.getInstrumentation()
+    private val context get() = probe.targetContext
+    private fun views(view: View): Sequence<View> = sequence {
+        if (view.visibility != View.VISIBLE) return@sequence
+        yield(view)
+        if (view is ViewGroup) for (i in 0 until view.childCount) yieldAll(views(view.getChildAt(i)))
+    }
+
+    private fun click(app: Activity, label: String) {
+        val node = views(app.window.decorView).first { it.contentDescription == label }
+        assertTrue(node.performClick())
+    }
+
+    private fun shot(prefix: String, name: String) {
+        probe.waitForIdleSync()
+        SystemClock.sleep(160)
+        val image = requireNotNull(probe.uiAutomation.takeScreenshot())
+        try {
+            val directory = requireNotNull(context.getExternalFilesDir("castflow-compact-screens"))
+            File(directory, "$prefix-$name.png").outputStream().use {
+                assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        } finally { image.recycle() }
+    }
+
+    @Test fun captureProductionViews() {
+        val prefix = InstrumentationRegistry.getArguments().getString("compactVariant") ?: return
+        require(prefix in setOf("narrow-dark-320dp", "wide-light-430dp"))
+        ParcelFileDescriptor.AutoCloseInputStream(probe.uiAutomation.executeShellCommand("getprop ro.kernel.qemu")).use {
+            assertEquals("1", it.bufferedReader().readText().trim())
+        }
+        val sources = List(3) { "https://example.invalid/compact-$it.xml" }
+        Library(context).use { db ->
+            assertTrue("Screenshot lab must start without a user library", db.load().shows.isEmpty())
+            sources.forEachIndexed { i, source ->
+                val title = "Подкаст $i — длинное название из нескольких слов"
+                db.save(Podcast(source, title, List(6) { n ->
+                    Podcast.Episode(source, title, "Выпуск $n — проверяем длинные названия на экране",
+                        "https://example.invalid/compact-$i-$n.mp3", 2543, 1_768_000_000_000L + 86400000L * n)
+                }, "", "Описание подкаста для проверки компактной шапки."), false)
+            }
+        }
+        val downloads = EpisodeDownloads.get(context)
+        val seeded = Library(context).use { it.load().shows.getValue(sources.last()).episodes.take(3) }
+        val wav = ByteBuffer.allocate(44 + 8000 * 90 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
+            putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
+            put("data".toByteArray()); putInt(capacity() - 44)
+        }.array()
+        val transport = Transport(Transport.Connector { url ->
+            check(seeded.any { it.audio == url.toString() })
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "audio/wav"
+                override fun getContentLengthLong() = wav.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(wav)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        seeded.take(2).forEach { episode ->
+            assertTrue(downloads.enqueue(episode, transport))
+            downloads.run(requireNotNull(downloads.next())) {}
+            assertEquals(TransferMode.READY, downloads.view(episode).mode)
+        }
+        assertTrue(downloads.enqueue(seeded.last(), transport))
+        assertEquals(TransferMode.QUEUED, downloads.view(seeded.last()).mode)
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                val deadline = SystemClock.elapsedRealtime() + 15_000
+                var ready = false
+                while (!ready && SystemClock.elapsedRealtime() < deadline) {
+                    scenario.onActivity { ready = it.ready }
+                    if (!ready) SystemClock.sleep(50)
+                }
+                assertTrue(ready)
+                shot(prefix, "subscriptions")
+                scenario.onActivity { click(it, "Сетка") }
+                shot(prefix, "grid")
+                scenario.onActivity { click(it, it.library.shows.getValue(sources.last()).title) }
+                shot(prefix, "podcast")
+                scenario.onActivity { app ->
+                    val scroll = views(app.window.decorView).filterIsInstance<ScrollView>().first()
+                    scroll.scrollTo(0, scroll.getChildAt(0).height)
+                    assertTrue("detail did not scroll", scroll.scrollY > 0)
+                }
+                shot(prefix, "podcast-collapsed")
+                scenario.onActivity { app ->
+                    app.goBack()
+                    assertTrue(app.channel == null)
+                    click(app, "Лента")
+                }
+                shot(prefix, "feed")
+                scenario.onActivity { app ->
+                    click(app, "Загрузки")
+                    val titles = views(app.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                    assertTrue(titles.contains("Скачанные выпуски · 2") && titles.contains("В очереди"))
+                    click(app, "Воспроизвести: " + seeded.first().title)
+                }
+                fun await(label: String, condition: (MainActivity) -> Boolean) {
+                    val until = SystemClock.elapsedRealtime() + 15_000
+                    while (SystemClock.elapsedRealtime() < until) {
+                        var pass = false
+                        scenario.onActivity { pass = condition(it) }
+                        if (pass) return
+                        SystemClock.sleep(70)
+                    }
+                    throw AssertionError(label)
+                }
+                await("Synthetic offline playback did not start") { seeded.first().same(it.player.episode) && it.player.playing }
+                shot(prefix, "downloads")
+                shot(prefix, "mini-playing")
+                scenario.onActivity { app ->
+                    click(app, "Вперёд на 30 секунд")
+                    assertTrue(!app.expanded)
+                }
+                await("Mini player did not seek +30 sec") { it.player.position in 28_000..37_000 && !it.expanded }
+                scenario.onActivity { app ->
+                    click(app, "Назад на 15 секунд")
+                    assertTrue(!app.expanded)
+                }
+                await("Mini player did not seek -15 sec") { it.player.position in 13_000..23_000 && !it.expanded }
+                scenario.onActivity { click(it, "Лента") }
+                probe.waitForIdleSync()
+                fun feedScroll(app: MainActivity) = views(app.window.decorView).filterIsInstance<ScrollView>().first()
+                scenario.onActivity { app ->
+                    val feed = feedScroll(app)
+                    feed.scrollTo(0, 120)
+                    assertEquals(120, feed.scrollY)
+                    click(app, "Открыть плеер: " + seeded.first().title)
+                }
+                shot(prefix, "full-player")
+                scenario.onActivity { app ->
+                    assertTrue(app.expanded)
+                    val all = views(app.window.decorView).toList()
+                    val art = all.filterIsInstance<Design.Artwork>().single()
+                    assertTrue(art.width >= 84 && art.width == art.height)
+                    for (name in listOf("Скорость воспроизведения:", "Описание выпуска", "Загрузка выпуска. Скачано")) {
+                        val action = all.first { it.contentDescription?.startsWith(name) == true }
+                        val bounds = Rect()
+                        assertTrue("$name clipped", action.getGlobalVisibleRect(bounds) && bounds.height() == action.height &&
+                            bounds.width() == action.width && action.height >= 48)
+                    }
+                    click(app, "Описание выпуска")
+                }
+                shot(prefix, "player-description")
+                probe.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                probe.waitForIdleSync()
+                scenario.onActivity { app ->
+                    assertTrue(app.expanded)
+                    val speed = views(app.window.decorView).first { it.contentDescription?.startsWith("Скорость воспроизведения:") == true }
+                    assertTrue(speed.performClick())
+                }
+                shot(prefix, "player-speed")
+                scenario.recreate()
+                await("Expanded player did not survive recreation") { it.ready && it.expanded && it.player.playing }
+                scenario.onActivity { click(it, "Назад") }
+                await("Feed position lost after closing the restored player") {
+                    it.timeline && !it.expanded && feedScroll(it).scrollY == 120
+                }
+                scenario.onActivity { click(it, "Загрузки") }
+                scenario.recreate()
+                await("Playback or download tab not restored") { it.ready && it.offlineShelf && seeded.first().same(it.player.episode) }
+                scenario.onActivity { app ->
+                    click(app, "Подписки")
+                    assertTrue(!app.expanded && !app.offlineShelf && seeded.first().same(app.player.episode))
+                    click(app, "Настройки")
+                }
+                shot(prefix, "settings")
+                scenario.onActivity { it.goBack(); click(it, "Подписки"); click(it, "Добавить подкаст") }
+                scenario.onActivity { assertTrue(it.adding) }
+                shot(prefix, "rss-sheet")
+                scenario.onActivity { it.goBack() }
+            }
+        } finally {
+            Library(context).use { db -> sources.forEach(db::remove) }
+        }
+    }
+}

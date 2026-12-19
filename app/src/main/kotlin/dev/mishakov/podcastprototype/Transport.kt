@@ -3,6 +3,7 @@ package dev.mishakov.podcastprototype
 
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
@@ -17,8 +18,9 @@ import java.net.URL
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
+import java.util.zip.ZipException
 
-/** Only explicit feed reads and the selected episode use the network. */
+/** User-requested feed, audio and visible artwork reads. */
 class Transport(private val connector: Connector = Connector { openPublic(it) }) {
     fun interface Connector {
         @Throws(IOException::class)
@@ -30,6 +32,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
         val redirects = setOf(301, 302, 303, 307, 308)
         val interval = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)", RegexOption.IGNORE_CASE)
         val binaryTypes = setOf("application/octet-stream", "binary/octet-stream", "application/ogg", "video/mp4")
+        val artworkTypes = setOf("image/jpeg", "image/png", "image/webp", "application/octet-stream", "binary/octet-stream")
 
         fun openPublic(url: URL): HttpURLConnection {
             // System proxy connections resolve the target on the proxy. For a
@@ -60,29 +63,66 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
         })
     }
 
+    /** Optional, non-executable artwork; the caller validates pixel bounds and format before decoding. */
     @Throws(IOException::class)
-    fun feed(value: String): Podcast {
+    internal fun artwork(value: String): ByteArray {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+        val conn = open(value, -1, end, artwork = true)
+        try {
+            if (conn.responseCode != 200) throw IOException()
+            val mime = conn.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+            if (!mime.isNullOrEmpty() && mime !in artworkTypes) throw IOException()
+            val encoding = conn.contentEncoding
+            if (!encoding.isNullOrEmpty() && !encoding.equals("identity", true)) throw IOException()
+            val expected = conn.contentLengthLong
+            if (expected == 0L || expected > MAX_ARTWORK_BYTES) throw Problem(Problem.LIMIT)
+            return conn.inputStream.use { input ->
+                val bytes = ByteArrayOutputStream()
+                val buffer = ByteArray(16_384)
+                while (true) {
+                    timeLeft(end)
+                    val n = input.read(buffer)
+                    timeLeft(end)
+                    if (n < 0) break
+                    if (n == 0 || n > MAX_ARTWORK_BYTES - bytes.size()) throw Problem(Problem.LIMIT)
+                    bytes.write(buffer, 0, n)
+                }
+                if (bytes.size() == 0 || expected >= 0 && expected != bytes.size().toLong()) throw IOException()
+                bytes.toByteArray()
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    @Throws(IOException::class)
+    fun feed(value: String): Podcast = feedWhile(value, { true }, { true })
+
+    internal fun feedWhile(value: String, active: () -> Boolean, networkAllowed: () -> Boolean): Podcast {
         val source = Link.https(value)
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(35)
-        val conn = open(source, -1L, end)
+        val conn = open(source, -1L, end, canceled = { !active() || !networkAllowed() })
         try {
             val status = conn.responseCode
             if (status != 200) throw response(status, false)
             if (conn.contentLengthLong > Rss.MAX_BYTES) throw Problem(Problem.LIMIT)
             if (conn.contentType?.startsWith("text/html", true) == true) throw Problem(Problem.FORMAT)
+            val check = {
+                timeLeft(end)
+                if (!active()) throw InterruptedIOException()
+            }
+            check()
             return conn.inputStream.use { raw ->
-                val decoded = if ("gzip".equals(conn.contentEncoding, true)) GZIPInputStream(raw) else raw
-                decoded.use { input ->
-                    val bytes = ByteArrayOutputStream()
-                    val buffer = ByteArray(16_384)
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        timeLeft(end)
-                        if (n > Rss.MAX_BYTES - bytes.size()) throw Problem(Problem.LIMIT)
-                        bytes.write(buffer, 0, n)
+                try {
+                    when (conn.contentEncoding?.trim()?.lowercase(Locale.ROOT)) {
+                        "gzip" -> GZIPInputStream(RssInput(raw, check)).use { Rss.parse(source, it, check) }
+                        null, "", "identity" -> Rss.parse(source, raw, check)
+                        else -> throw Problem(Problem.XML)
                     }
-                    Rss.parse(source, bytes.toByteArray())
+                } catch (_: ZipException) {
+                    throw Problem(Problem.XML)
+                } catch (_: EOFException) {
+                    throw Problem(Problem.XML)
                 }
             }
         } finally {
@@ -92,10 +132,10 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
 
     private fun open(
         value: String, offset: Long, deadline: Long,
-        download: Boolean = false, canceled: () -> Boolean = { false }
+        download: Boolean = false, canceled: () -> Boolean = { false }, artwork: Boolean = false
     ): HttpURLConnection {
-        var next = Link.https(value)
-        repeat(6) {
+        var next = if (artwork) Link.artwork(value) else Link.https(value)
+        repeat(if (artwork) 4 else 6) {
             timeLeft(deadline)
             if (canceled()) throw InterruptedIOException()
             val conn = connector.connect(URI.create(next).toURL())
@@ -103,10 +143,13 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
             try {
                 conn.instanceFollowRedirects = false
                 conn.useCaches = false
-                conn.connectTimeout = 10_000
-                conn.readTimeout = 25_000
+                conn.connectTimeout = if (artwork) 4_000 else 10_000
+                conn.readTimeout = if (artwork) 4_000 else 25_000
                 conn.setRequestProperty("User-Agent", "Podcasts-RSS-Prototype/0.1")
-                if (offset >= 0 || download) {
+                if (artwork) {
+                    conn.setRequestProperty("Accept", "image/jpeg, image/png, image/webp, application/octet-stream;q=0.1")
+                    conn.setRequestProperty("Accept-Encoding", "identity")
+                } else if (offset >= 0 || download) {
                     conn.setRequestProperty("Accept-Encoding", "identity")
                     conn.setRequestProperty("Accept", "audio/*, application/octet-stream;q=0.8, */*;q=0.1")
                     if (offset >= 0) conn.setRequestProperty("Range", "bytes=$offset-" + (offset + RANGE_BYTES - 1))
@@ -119,6 +162,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                     return conn
                 }
                 next = Link.redirected(next, conn.getHeaderField("Location"))
+                if (artwork) next = Link.artwork(next)
             } finally {
                 if (!keep) conn.disconnect()
             }

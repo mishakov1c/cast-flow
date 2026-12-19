@@ -32,6 +32,21 @@ internal class OpmlUi(
             }.setNegativeButton("Закрыть", null).show()
     }
 
+    fun importDocument() {
+        if (!busy && alive) launch(Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), IMPORT)
+    }
+
+    fun exportDocument() {
+        if (busy || !alive) return
+        AlertDialog.Builder(activity).setTitle("Экспортировать подписки?")
+            .setMessage("Файл содержит только подписки. В адресах лент могут быть приватные ключи. Не отправляйте файл незнакомым.")
+            .setNegativeButton("Отмена", null).setPositiveButton("Выбрать файл") { _, _ ->
+                launch(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                    .setType("text/x-opml").putExtra(Intent.EXTRA_TITLE, "Castflow.opml"), EXPORT)
+            }.show()
+    }
+
     private fun launch(intent: Intent, code: Int) {
         try { activity.startActivityForResult(intent, code) }
         catch (_: ActivityNotFoundException) { message("Системный выбор файлов недоступен.") }
