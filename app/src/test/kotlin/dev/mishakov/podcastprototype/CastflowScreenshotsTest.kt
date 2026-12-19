@@ -118,7 +118,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.6"))
+            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.7"))
             val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             assertEquals("Проверить обновления", check.text.toString())
             assertEquals(0, app.checks.get())

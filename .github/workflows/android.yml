@@ -58,11 +58,12 @@ jobs:
           download_baseline 0.2.0-beta.4 Castflow-0.2.0-beta.4.apk 8793a2d30974ed1d29ad44c134137867cdf8eec9e1d145ed80a25d3fac6cadb7
 
           download_baseline 0.2.0-beta.5 Castflow-0.2.0-beta.5.apk ba44881bd762d8d8f18e173b9719c456be2fc2db8a6d5de007225a5fa3d13606
+          download_baseline 0.2.0-beta.6 Castflow-0.2.0-beta.6.apk 702911556a12bfdf4ab7de3c2e56c1f836db11a856eab0ff795ff68dc1528d00
 
       - name: Test static update catalog generator
         run: python3 -m unittest discover -s tools -p test_build_update_catalog.py
 
-      - name: Verify playback, historical SQLite, installed beta.1–beta.5 upgrades, and separate package identities
+      - name: Verify playback, historical SQLite, installed beta.1–beta.6 upgrades, and separate package identities
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
@@ -106,12 +107,12 @@ jobs:
           PY
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/verified"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.2.0-beta.6-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.2.0-beta.7-debug.apk"
           cd "$RUNNER_TEMP/verified"
-          apk=Castflow-0.2.0-beta.6-debug.apk
+          apk=Castflow-0.2.0-beta.7-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='8' versionName='0.2.0-beta.6'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='9' versionName='0.2.0-beta.7'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/badging.txt"
           # Read the two manifest integers by value. The human-readable
@@ -132,12 +133,12 @@ jobs:
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/unsigned"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.6-unsigned.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.7-unsigned.apk"
           cd "$RUNNER_TEMP/unsigned"
-          apk=Castflow-0.2.0-beta.6-unsigned.apk
+          apk=Castflow-0.2.0-beta.7-unsigned.apk
           if "$tools/apksigner" verify "$apk"; then exit 1; fi
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/beta-badging.txt"
-          grep -F "package: name='dev.mishakov.awesomecast' versionCode='8' versionName='0.2.0-beta.6'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "package: name='dev.mishakov.awesomecast' versionCode='9' versionName='0.2.0-beta.7'" "$RUNNER_TEMP/beta-badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/beta-badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/beta-badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/beta-badging.txt"; then exit 1; fi
@@ -392,11 +393,11 @@ jobs:
           for kind in verified unsigned; do
             (cd "$RUNNER_TEMP/combined-inputs/$kind"; sha256sum --check SHA256SUMS.txt)
           done
-          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.2.0-beta.6-debug.apk"
-          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.2.0-beta.6-unsigned.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.2.0-beta.7-debug.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.2.0-beta.7-unsigned.apk"
           cp -r "$RUNNER_TEMP/combined-inputs/verified" "$RUNNER_TEMP/verified"
           cp -r "$RUNNER_TEMP/combined-inputs/unsigned" "$RUNNER_TEMP/unsigned"
-          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.6-unsigned.apk"
+          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.7-unsigned.apk"
           cat "$RUNNER_TEMP/unsigned/SHA256SUMS.txt"
 
       - name: Save the unsigned beta input (not for distribution)

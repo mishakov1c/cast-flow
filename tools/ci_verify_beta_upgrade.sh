@@ -14,6 +14,7 @@ previous2="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.2.apk"
 previous3="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.3.apk"
 previous4="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.4.apk"
 previous5="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.5.apk"
+previous6="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.6.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -42,6 +43,7 @@ test "$(wc -c < "$previous4")" -eq 804697
 
 verify_historical "$previous5" '0.2.0-beta.5' 7 'ba44881bd762d8d8f18e173b9719c456be2fc2db8a6d5de007225a5fa3d13606'
 test "$(wc -c < "$previous5")" -eq 804697
+verify_historical "$previous6" '0.2.0-beta.6' 8 '702911556a12bfdf4ab7de3c2e56c1f836db11a856eab0ff795ff68dc1528d00'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -159,11 +161,12 @@ sign_fixture "$previous2" "$proof/prior2-fixture.apk"
 sign_fixture "$previous3" "$proof/prior3-fixture.apk"
 sign_fixture "$previous4" "$proof/prior4-fixture.apk"
 sign_fixture "$previous5" "$proof/prior5-fixture.apk"
+sign_fixture "$previous6" "$proof/prior6-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
 
 # Android must reject a wrong-signer update over each untouched production APK.
-for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5"; do
+for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6"; do
     adb install --no-incremental "$published"
     incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
@@ -177,10 +180,10 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Seed all five exact historical APKs in separate clean emulator profiles. The
+# Seed all six exact historical APKs in separate clean emulator profiles. The
 # shared test signature simulates the owner keeping the same production signer;
 # package names, APK payloads, version codes and the in-place update are real.
-for number in 1 2 3 4 5; do
+for number in 1 2 3 4 5 6; do
     historical="0.2.0-beta.$number"
     adb install --no-incremental "$proof/prior$number-fixture.apk"
     adb install --no-incremental -t "$proof/beta-probe.apk"
@@ -188,7 +191,7 @@ for number in 1 2 3 4 5; do
     adb install --no-incremental -r "$proof/current-fixture.apk"
     probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture "beta$number-upgraded"
     adb shell pm path "$beta" | grep -F 'package:'
-    echo "PASS same-ID $historical to 0.2.0-beta.6 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    echo "PASS same-ID $historical to 0.2.0-beta.7 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
     adb uninstall "$beta.test" >/dev/null
     adb uninstall "$beta" >/dev/null
 done
@@ -197,6 +200,6 @@ done
 adb shell pm path "$package" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS standalone debug prototype retained its independent v1 fixture after all three beta upgrades.'
+echo 'PASS standalone debug prototype retained its independent v1 fixture after all six beta upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null
