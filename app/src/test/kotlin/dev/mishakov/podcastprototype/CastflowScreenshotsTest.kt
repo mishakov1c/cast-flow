@@ -43,6 +43,16 @@ import org.robolectric.shadows.ShadowAlertDialog
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class CastflowScreenshotsTest {
     @Test fun adaptiveWaveFitsRoundAndRoundedSquareLaunchers() {
+        checkWave(false)
+    }
+
+    @Test
+    @Config(qualifiers = "w392dp-h864dp-night-xxhdpi")
+    fun launcherPreviewUsesNativeResolution() {
+        checkWave(true)
+    }
+
+    private fun checkWave(previewAtNativeDensity: Boolean) {
         val context = RuntimeEnvironment.getApplication()
         val icon = requireNotNull(context.getDrawable(R.mipmap.ic_launcher)) as android.graphics.drawable.AdaptiveIconDrawable
         assertNotNull(icon.monochrome)
@@ -60,6 +70,14 @@ class CastflowScreenshotsTest {
                 if ((x - 162) * (x - 162) + (y - 162) * (y - 162) > 99 * 99)
                     assertTrue("Foreground clipped at $x,$y", android.graphics.Color.alpha(layer.getPixel(x, y)) < 128)
             }
+            if (!previewAtNativeDensity) return
+            // The preview is 3 px/dp. An mdpi resource stretched to this size hides edge detail.
+            assertEquals(480, context.resources.displayMetrics.densityDpi)
+            val image = (foreground as android.graphics.drawable.InsetDrawable).drawable
+                as android.graphics.drawable.BitmapDrawable
+            val decoded = requireNotNull(image.bitmap)
+            assertTrue("Wave was enlarged from " + decoded.width + " px", decoded.width >= image.bounds.width())
+            assertTrue(decoded.height >= image.bounds.height())
             val preview = object : View(context) {
                 override fun onDraw(canvas: Canvas) {
                     backgroundLayer(canvas, 12f, 108f)
@@ -84,7 +102,6 @@ class CastflowScreenshotsTest {
             layer.recycle()
         }
     }
-
 
     private fun descendants(view: View): Sequence<View> = sequence {
         if (view.visibility != View.VISIBLE) return@sequence
