@@ -112,11 +112,18 @@ class PublishedBetaUpgradeProbe {
                     SystemClock.sleep(300)
                     val root = automation.rootInActiveWindow ?: continue
                     if (root.packageName?.toString() != owner) continue
+                    // Staging also has a Cancel button. Only touch the actual
+                    // confirmation once Android has enabled the Update action.
+                    if (owner == "com.android.packageinstaller" && find(root, "Update") == null) continue
                     var target = find(root, label) ?: continue
                     while (!target.isClickable && target.parent != null) target = target.parent ?: break
                     if (target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
                 }
-                error("Missing $label on $owner, active=" + automation.rootInActiveWindow?.packageName)
+                val root = automation.rootInActiveWindow
+                error("Missing $label on $owner, active=" + root?.packageName +
+                    " update=" + (root != null && find(root, "Update") != null) +
+                    " cancel=" + (root != null && find(root, "Cancel") != null) +
+                    " ok=" + (root != null && find(root, "OK") != null))
             }
             val pkg = context.packageName
             check(!ApkUpdate.allowed(context))
@@ -132,10 +139,12 @@ class PublishedBetaUpgradeProbe {
             click("com.android.settings", "switch")
             back()
             click(pkg, "Установить")
+            SystemClock.sleep(2500)
             click("com.android.packageinstaller", "Cancel")
             click(pkg, "Установить")
             instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream",
                 "\nAC010 verified download, permission refusal and grant, installer cancel, retry\n") })
+            SystemClock.sleep(2500)
             click("com.android.packageinstaller", "Update")
             // Replacing this package stops this instrumentation. The outer gate checks versionCode.
             SystemClock.sleep(20000)
