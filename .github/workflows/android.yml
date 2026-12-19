@@ -93,7 +93,8 @@ jobs:
               for case in xml.parse(result).iter('testcase'):
                   assert not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
                   found.add(case.attrib['name'])
-          expected = {'launcherStartsEmptyAndRejectsUnencryptedAddress', 'syntheticRssToAndroidDecoderAndForegroundControls',
+          expected = {'scheduledFeedDispatchAppliesOneNewEpisodeAndStopsWhenDisabled',
+                      'launcherStartsEmptyAndRejectsUnencryptedAddress', 'syntheticRssToAndroidDecoderAndForegroundControls',
                       'explicitDownloadPlaysOfflineAndSpeedAndPositionSurviveReopen',
                       'networkPlaybackSurvivesHomeSleepAndSystemControls',
                       'offlinePlaybackSurvivesDestroyedActivityAtSelectedSpeed',
@@ -253,7 +254,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, xml.etree.ElementTree as xml
           root = pathlib.Path('app/build')
-          required = {'TransportTest': 9, 'EpisodeArtworkUiTest': 4, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
+          required = {'FeedRefreshTest': 5, 'TransportTest': 9, 'EpisodeArtworkUiTest': 4, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
                       'LibraryTest': 1, 'PrototypeCompatibilityTest': 6, 'EpisodeDescriptionTest': 4,
                       'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2, 'CastflowScreenshotsTest': 2, 'DownloadOrderTest': 2, 'OpmlTest': 5,
                       'OpmlLibraryTest': 2, 'OpmlUiTest': 1}

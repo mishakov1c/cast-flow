@@ -96,16 +96,21 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
     }
 
     @Throws(IOException::class)
-    fun feed(value: String): Podcast {
+    fun feed(value: String): Podcast = feedWhile(value, { true }, { true })
+
+    internal fun feedWhile(value: String, active: () -> Boolean, networkAllowed: () -> Boolean): Podcast {
         val source = Link.https(value)
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(35)
-        val conn = open(source, -1L, end)
+        val conn = open(source, -1L, end, canceled = { !active() || !networkAllowed() })
         try {
             val status = conn.responseCode
             if (status != 200) throw response(status, false)
             if (conn.contentLengthLong > Rss.MAX_BYTES) throw Problem(Problem.LIMIT)
             if (conn.contentType?.startsWith("text/html", true) == true) throw Problem(Problem.FORMAT)
-            val check = { timeLeft(end) }
+            val check = {
+                timeLeft(end)
+                if (!active()) throw InterruptedIOException()
+            }
             check()
             return conn.inputStream.use { raw ->
                 try {
