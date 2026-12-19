@@ -92,6 +92,8 @@ class DownloadedSequenceTest {
         val (a, b, c) = items
         Library(context).use { it.save(Podcast(feed, a.show, items), false) }
         try {
+            assertTrue(context.getSharedPreferences("episodes", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("new-only", true).commit())
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 fun state(predicate: (MainActivity) -> Boolean): Boolean {
                     var result = false
@@ -102,7 +104,6 @@ class DownloadedSequenceTest {
                 waitFor("The app did not open the synthetic library") { state { it.ready } }
                 scenario.onActivity { app ->
                     app.player.setSpeed(10)
-                    app.chooseNewOnly(false)
                     items.forEach { app.requestDownload(it, transfer) }
                 }
                 waitFor("Three explicit downloads did not finish") { items.all { downloads.offline(it) != null } }
@@ -110,6 +111,9 @@ class DownloadedSequenceTest {
                 scenario.onActivity { app ->
                     app.downloaded()
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                    assertTrue(views(root).none { it.contentDescription?.startsWith("Порядок загрузки: ") == true })
+                    assertTrue(views(root).first { it.contentDescription == "Изменить порядок загрузок" }.performClick())
+                    assertTrue(views(root).none { it.contentDescription?.startsWith("Удалить скачанное: ") == true })
                     val reorder = views(root).first { it.contentDescription == "Порядок загрузки: " + b.title }
                     assertTrue(reorder.performClick())
                 }
@@ -141,11 +145,17 @@ class DownloadedSequenceTest {
                     assertFalse(app.library.listenedTo(c))
                     app.section(true)
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
-                    assertTrue(views(root).first { it.contentDescription == "Новые" }.performClick())
+                    assertFalse(views(root).any { it.contentDescription == "Все" || it.contentDescription == "Новые" })
                     val labels = views(root).filterIsInstance<TextView>().map { it.text.toString() }.toList()
                     assertTrue(c.title in labels)
-                    assertFalse(a.title in labels || b.title in labels)
-                    app.chooseNewOnly(false)
+                    assertTrue(a.title in labels && b.title in labels)
+                    assertEquals(2, labels.count { it == "Прослушано" })
+                    val palette = Design(app)
+                    fun color(title: String) = views(root).filterIsInstance<TextView>().first { it.text == title }.currentTextColor
+                    assertEquals(palette.muted, color(a.title))
+                    assertEquals(palette.muted, color(b.title))
+                    assertEquals(palette.text, color(c.title))
+                    assertEquals(3, views(root).count { it.contentDescription == "Скачано" })
                 }
                 Library(context).use { store ->
                     val saved = store.load()

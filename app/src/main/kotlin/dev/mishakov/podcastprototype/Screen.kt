@@ -53,6 +53,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private var grid = display.getBoolean("subscription-grid", false)
     private var byName = display.getBoolean("subscription-name-order", false)
     private val queries = mutableMapOf<String, String>()
+    private var arrangingDownloads = false
     private val episodeAscending = mutableSetOf<String>()
     private data class Anchor(val y: Int, val limit: Int, val row: String?, val offset: Int)
     private val shelfPositions = mutableMapOf<String, Anchor>()
@@ -114,7 +115,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         show(a.y)
     }
 
-    private val buttons = mutableMapOf<Podcast.Episode, Design.Symbol>()
+    private val buttons = mutableMapOf<Podcast.Episode, View>()
     private val transfers = mutableMapOf<String, Pair<Podcast.Episode, TextView>>()
     private val history = ArrayDeque<Anchor>()
     private var rssSheet: Dialog? = null
@@ -236,6 +237,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun show(y: Int) {
+        if (!app.offlineShelf || app.expanded || app.settingsOpen) arrangingDownloads = false
         search = null
         filterSubscriptions = null
         val restore = deferredAnchor
@@ -308,13 +310,22 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 app.settingsOpen -> settings()
                 current != null -> {
                     details(current)
-                    filterEpisodes(current.episodes, false)
+                    searchEpisodes(current.episodes, false)
                 }
                 app.offlineShelf -> {
                     val stored = app.library.feed.filter { app.downloads.view(it).mode != TransferMode.NONE }
-                    d.line(body, d.label("Скачанные выпуски · " + stored.count {
-                        app.downloads.view(it).mode == TransferMode.READY
-                    }, 14, d.muted, true))
+                    val count = stored.count { app.downloads.view(it).mode == TransferMode.READY }
+                    if (count < 2) arrangingDownloads = false
+                    val summary = d.line(body, d.box(true))
+                    d.add(summary, d.label("Скачанные выпуски · $count", 14, d.muted, true), 0, AUTO, 1f)
+                    if (count >= 2) {
+                        val icon = if (arrangingDownloads) "downloaded" else "reorder"
+                        val description = if (arrangingDownloads) "Завершить перестановку" else "Изменить порядок загрузок"
+                        d.add(summary, d.action(icon, description, d.accent, Color.TRANSPARENT) {
+                            arrangingDownloads = !arrangingDownloads
+                            refreshEpisodes()
+                        }, 48, 48)
+                    }
                     if (stored.isEmpty()) {
                         d.gap(body, 10)
                         d.line(body, d.title("Пока нет загрузок", 22, d.text, 2))
@@ -324,7 +335,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 }
                 app.timeline -> {
                     message = note()
-                    filterEpisodes(app.library.feed, true)
+                    searchEpisodes(app.library.feed, true)
                 }
                 else -> {
                     subscriptions()
@@ -366,7 +377,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             d.line(names, d.label(count(show.episodes.size), 13, d.muted))
         } else {
             val subscriptions = back == null && !app.timeline && !app.offlineShelf
-            val heading = d.title(requireNotNull(name), if (back == null && app.offlineShelf) 28 else 21, d.text, 2)
+            val heading = d.title(requireNotNull(name), 21, d.text, 2)
             if (subscriptions) {
                 val key = "subscriptions"
                 val field = queryInput(key, "Поиск в подписках") { filterSubscriptions?.invoke(it) }
@@ -685,40 +696,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         d.gap(body, 10)
     }
 
-    private fun filterEpisodes(items: List<Podcast.Episode>, showPodcast: Boolean) {
-        val row = d.line(body, d.box(true))
-        for ((label, onlyNew) in listOf("Все" to false, "Новые" to true)) {
-            val selected = app.newOnly == onlyNew
-            val option = d.add(row, d.label(label, 13, if (selected) d.accent else d.text, selected), AUTO, AUTO)
-            option.minWidth = d.dp(58)
-            option.gravity = Gravity.CENTER
-            option.isSelected = selected
-            d.tap(option, Color.TRANSPARENT, 8, label) { app.chooseNewOnly(onlyNew) }
-            d.pad(option, 8, 10)
-            if (selected) {
-                val line = d.rounded(d.accent, 1).apply { setSize(-1, d.dp(2)) }
-                option.foreground = android.graphics.drawable.LayerDrawable(arrayOf(line)).apply {
-                    setLayerGravity(0, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
-                    setLayerInsetBottom(0, d.dp(6))
-                }
-            }
-            if (!onlyNew) d.gap(row, 4)
-        }
+    private fun searchEpisodes(items: List<Podcast.Episode>, showPodcast: Boolean) {
         val outer = body
         val key = routeKey()
-        if (!showPodcast) {
-            val order = if (key in episodeAscending) "Сначала старые" else "Сначала новые"
-            val sort = d.label(order, 13, d.accent)
-            val config = row.resources.configuration
-            val fits = config.fontScale <= (if (config.screenWidthDp < 360) 1.2f else 1.4f)
-            if (fits) d.add(row, sort, 0, AUTO, 1f)
-            else d.line(body, sort)
-            sort.gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            d.tap(sort, Color.TRANSPARENT, 9, "Сортировка выпусков по дате") {
-                if (!episodeAscending.add(key)) episodeAscending.remove(key)
-                show(0)
-            }
-        }
         lateinit var results: LinearLayout
         fun draw(query: String) {
             results.removeAllViews()
@@ -727,15 +707,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             buttons.clear()
             transfers.clear()
             val q = query.trim()
-            val fresh = if (app.newOnly) items.filterNot(app.library::listenedTo) else items
-            val matching = fresh.filter { it.title.contains(q, true) || showPodcast && it.show.contains(q, true) }
+            val matching = items.filter { it.title.contains(q, true) || showPodcast && it.show.contains(q, true) }
             val sorted = if (key in episodeAscending) matching.sortedWith(compareBy({ it.published == 0L }, { it.published }))
                 else matching.sortedByDescending { it.published }
             try {
                 body = results
                 if (sorted.isEmpty()) d.line(body, d.label(when {
                     q.isNotEmpty() -> "Выпуски не найдены."
-                    items.isNotEmpty() -> "Нет новых выпусков."
                     else -> "Пока нет выпусков."
                 }, 15, d.muted))
                 episodes(sorted, showPodcast)
@@ -743,7 +721,17 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             queueCovers()
             bindPlayer(true)
         }
-        val searchBox = d.line(body, FrameLayout(app))
+        val tools = d.line(body, d.box(true))
+        val searchBox = d.add(tools, FrameLayout(app), 0, AUTO, 1f)
+        if (!showPodcast) {
+            val ascending = key in episodeAscending
+            val order = if (ascending) "Сначала старые" else "Сначала новые"
+            d.add(tools, d.action(if (ascending) "ascending" else "descending",
+                "Сортировка выпусков по дате. $order", d.accent, Color.TRANSPARENT) {
+                if (!episodeAscending.add(key)) episodeAscending.remove(key)
+                show(0)
+            }, 48, 48)
+        }
         val field = queryInput(key, "Поиск по выпускам", ::draw)
         // Keep a 48 dp touch target while painting a 34 dp field at normal font scale.
         val inset = d.dp(7)
@@ -770,7 +758,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     } ?: "Дата не указана"
 
     private fun episodes(items: List<Podcast.Episode>, showPodcast: Boolean, downloaded: Boolean = false) {
-        val movable = if (downloaded) app.audio.readyDownloads(items).mapTo(hashSetOf(), ::episodeKey) else emptySet()
+        val movable = if (downloaded && arrangingDownloads) app.audio.readyDownloads(items).mapTo(hashSetOf(), ::episodeKey) else emptySet()
         val end = minOf(limit, items.size)
         for (i in 0 until end) {
             val ep = items[i]
@@ -779,7 +767,10 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
             val row = d.line(body, d.box(true))
             anchors[episodeKey(ep)] = row
-            d.tap(row, Color.TRANSPARENT, 8, null) { app.play(ep, downloaded) }
+            if (!downloaded || !arrangingDownloads) {
+                d.tap(row, Color.TRANSPARENT, 8, null) { app.play(ep, downloaded) }
+                if (downloaded) buttons[ep] = row
+            }
             val inset = d.dp(if (showPodcast) 5 else 12)
             row.setPadding(d.dp(4), inset, 0, inset)
             val showArt = app.library.shows[ep.source]?.artwork.orEmpty()
@@ -794,38 +785,64 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 d.line(labels, d.title(ep.show, 13, d.accent, 1))
                 d.gap(labels, 4)
             }
-            d.line(labels, d.title(ep.title, 16, d.text, 3))
+            val listened = app.library.listenedTo(ep)
+            d.line(labels, d.title(ep.title, 16, if (listened) d.muted else d.text, 3))
             val day = if (ep.published == 0L) "" else
                 date.format(Instant.ofEpochMilli(ep.published).atZone(ZoneId.systemDefault()))
             val length = if (ep.seconds <= 0) "" else PlayerPanel.clock(ep.seconds * 1000)
             val meta = listOf(day, length).filter { it.isNotEmpty() }.joinToString("   ·   ")
-            if (meta.isNotEmpty()) {
-                d.gap(labels, 7)
-                d.line(labels, d.label(meta, 13, d.muted))
+            val marker = if (!downloaded) d.symbol("available", d.downloadInk) else null
+            if (meta.isNotEmpty() || marker != null) {
+                d.gap(labels, 5)
+                val details = d.line(labels, d.box(true))
+                if (meta.isNotEmpty()) d.add(details, d.label(meta, 13, d.muted), 0, AUTO, 1f)
+                if (marker != null) d.add(details, marker, 21, 21)
             }
-            if (app.library.listenedTo(ep)) {
+            if (listened) {
                 d.gap(labels, 4)
                 d.line(labels, d.label("Прослушано", 13, d.muted))
             }
             val status = d.line(labels, d.label("", 13, d.muted))
             status.setPadding(0, d.dp(2), 0, 0)
-            status.tag = if (downloaded) "offline-transfer" else null
+            status.tag = marker
             transfers[episodeKey(ep)] = ep to status
             renderTransfer(ep, status)
             d.gap(row, 6)
-            buttons[ep] = d.add(row, d.action("play", "Воспроизвести: " + ep.title, d.accent, d.tint) {
-                app.play(ep, downloaded)
-            }, 48, 48)
-            d.add(row, d.action("more", "Действия выпуска: " + ep.title, d.text, Color.TRANSPARENT) {
-                app.episodeActions(ep)
-            }, 48, 48)
-            if (movable.size > 1 && episodeKey(ep) in movable) dragHandle(row, ep)
+            if (!downloaded) {
+                buttons[ep] = d.add(row, d.action("play", "Воспроизвести: " + ep.title, d.accent, d.tint) {
+                    app.play(ep)
+                }, 48, 48)
+                d.add(row, d.action("more", "Действия выпуска: " + ep.title, d.text, Color.TRANSPARENT) {
+                    app.episodeActions(ep)
+                }, 48, 48)
+            } else if (arrangingDownloads) {
+                if (movable.size > 1 && episodeKey(ep) in movable) dragHandle(row, ep)
+            } else {
+                downloadAction(row, ep)
+            }
             divider(body)
         }
         if (end < items.size) d.line(body, d.cta("Ещё выпуски") {
             limit += PAGE
             show(scroll?.scrollY ?: 0)
         })
+    }
+
+    private fun downloadAction(row: LinearLayout, ep: Podcast.Episode) {
+        val action = when (app.downloads.view(ep).mode) {
+            TransferMode.READY -> d.action("trash", "Удалить скачанное: " + ep.title, d.downloadInk, Color.TRANSPARENT) {
+                app.removeDownload(ep)
+            }
+            TransferMode.QUEUED, TransferMode.DOWNLOADING ->
+                d.action("stop", "Отменить загрузку: " + ep.title, d.accent, Color.TRANSPARENT) {
+                    app.downloads.cancel(ep)
+                }
+            TransferMode.FAILED -> d.action("close", "Очистить загрузку: " + ep.title, d.muted, Color.TRANSPARENT) {
+                app.removeDownload(ep)
+            }
+            TransferMode.NONE -> return
+        }
+        d.add(row, action, 48, 48)
     }
 
     private fun dragHandle(row: LinearLayout, episode: Podcast.Episode) {
@@ -891,8 +908,21 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             TransferMode.DOWNLOADING -> if (status.total > 0)
                 "Скачиваем: " + ((status.bytes * 100L / status.total).coerceIn(0L, 100L)) + "%"
                 else "Скачиваем: " + (status.bytes / 1024L) + " КБ"
-            TransferMode.READY -> if (label.tag == "offline-transfer") "" else "Скачано"
+            TransferMode.READY -> if (playerDownload != null) "Скачано" else ""
             TransferMode.FAILED -> status.reason.orEmpty().ifBlank { DOWNLOAD_STOPPED }
+        }
+        (label.tag as? Design.Symbol)?.let { marker ->
+            marker.visibility = when (status.mode) {
+                TransferMode.READY -> {
+                    marker.set("saved", "Скачано", d.offlineInk)
+                    View.VISIBLE
+                }
+                TransferMode.NONE -> {
+                    marker.set("available", "Доступно для скачивания", d.downloadInk)
+                    View.VISIBLE
+                }
+                else -> View.GONE
+            }
         }
         playerDownload?.let { button ->
             val icon = when (status.mode) {
@@ -919,7 +949,12 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         for ((episode, button) in buttons) {
             val selected = episode.same(app.player.episode)
             val name = if (selected) PlayerPanel.action(app.player, app.playbackPending) else "Воспроизвести"
-            button.set(if (selected) PlayerPanel.glyph(app.player, app.playbackPending) else "play", name + ": " + episode.title)
+            val description = name + ": " + episode.title
+            if (button is Design.Symbol) {
+                button.set(if (selected) PlayerPanel.glyph(app.player, app.playbackPending) else "play", description)
+            } else {
+                button.contentDescription = description
+            }
         }
     }
 }

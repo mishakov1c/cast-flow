@@ -70,6 +70,11 @@ class CompactUiDeviceScreenshots {
         }
         val downloads = EpisodeDownloads.get(context)
         val seeded = Library(context).use { it.load().shows.getValue(sources.last()).episodes.take(3) }
+        Library(context).use { db ->
+            assertTrue(db.markListened(seeded[1], true))
+            val latest = db.load().shows.getValue(sources.first()).episodes.maxBy { it.published }
+            assertTrue(db.markListened(latest, true))
+        }
         val wav = ByteBuffer.allocate(44 + 8000 * 90 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
             putInt(16); putShort(1); putShort(1); putInt(8000); putInt(16000); putShort(2); putShort(16)
@@ -124,7 +129,12 @@ class CompactUiDeviceScreenshots {
                     click(app, "Загрузки")
                     val titles = views(app.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
                     assertTrue(titles.contains("Скачанные выпуски · 2") && titles.contains("В очереди"))
-                    click(app, "Воспроизвести: " + seeded.first().title)
+                    val nodes = views(app.window.decorView)
+                    assertEquals(2, nodes.count { it.contentDescription?.startsWith("Удалить скачанное: ") == true })
+                    assertTrue(nodes.none { it.contentDescription?.startsWith("Действия выпуска: ") == true })
+                    val row = nodes.first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
+                    assertTrue(row is ViewGroup && !row.isLongClickable)
+                    assertTrue(row.performClick())
                 }
                 fun await(label: String, condition: (MainActivity) -> Boolean) {
                     val until = SystemClock.elapsedRealtime() + 15_000

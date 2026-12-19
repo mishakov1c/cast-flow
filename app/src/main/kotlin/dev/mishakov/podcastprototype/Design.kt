@@ -43,6 +43,8 @@ class Design(private val context: Context) {
     val tint = if (dark) 0xFF363053.toInt() else 0xFFEBE7FF.toInt()
     val buttonText = if (dark) 0xFF25195C.toInt() else Color.WHITE
     val outline = if (dark) 0xFF403E4D.toInt() else 0xFFDEDBEA.toInt()
+    val downloadInk = if (dark) 0xFFFF965F.toInt() else 0xFFB44207.toInt()
+    val offlineInk = if (dark) 0xFF59D5A3.toInt() else 0xFF00734C.toInt()
     val error = if (dark) 0xFFFFAAA7.toInt() else 0xFFAA2E36.toInt()
 
     fun dp(value: Int) = if (value < 0) value else (density * value).roundToInt()
@@ -124,7 +126,11 @@ class Design(private val context: Context) {
         }
         private val path = Path()
 
-        fun set(name: String, description: String) {
+        fun set(name: String, description: String, ink: Int = pen.color) {
+            if (pen.color != ink) {
+                pen.color = ink
+                invalidate()
+            }
             if (name != glyph) {
                 glyph = name
                 invalidate()
@@ -183,6 +189,46 @@ class Design(private val context: Context) {
                     canvas.drawLine(5f, 7f, 19f, 7f, pen)
                     canvas.drawLine(5f, 12f, 19f, 12f, pen)
                     canvas.drawLine(5f, 17f, 19f, 17f, pen)
+                }
+                "ascending", "descending" -> {
+                    val ascending = glyph == "ascending"
+                    for (i in 0..2) {
+                        val y = 6f + i * 6f
+                        canvas.drawLine(2f, y, 6f + 3f * (if (ascending) i else 2 - i), y, pen)
+                    }
+                    val tip = if (ascending) 4f else 20f
+                    val wing = if (ascending) 8f else 16f
+                    canvas.drawLine(18f, 4f, 18f, 20f, pen)
+                    path.moveTo(14f, wing)
+                    path.lineTo(18f, tip)
+                    path.lineTo(22f, wing)
+                }
+                "trash" -> {
+                    path.moveTo(4f, 6f)
+                    path.lineTo(20f, 6f)
+                    path.moveTo(9f, 3f)
+                    path.lineTo(15f, 3f)
+                    path.moveTo(6f, 6f)
+                    path.lineTo(7f, 21f)
+                    path.lineTo(17f, 21f)
+                    path.lineTo(18f, 6f)
+                    for (x in listOf(10f, 14f)) canvas.drawLine(x, 10f, x, 17f, pen)
+                }
+                "available", "saved" -> {
+                    val saved = glyph == "saved"
+                    val x = if (saved) 10f else 12f
+                    path.moveTo(x, 2f)
+                    path.lineTo(x, 15f)
+                    path.moveTo(x - 6f, 9f)
+                    path.lineTo(x, 15f)
+                    path.lineTo(x + 6f, 9f)
+                    canvas.drawLine(x - 8f, 20f, if (saved) 10f else 20f, 20f, pen)
+                    if (saved) {
+                        pen.strokeWidth = 2.5f
+                        path.moveTo(14f, 18f)
+                        path.lineTo(17f, 21f)
+                        path.lineTo(22f, 15f)
+                    }
                 }
                 "share" -> {
                     canvas.drawLine(6f, 11f, 16f, 6f, pen)

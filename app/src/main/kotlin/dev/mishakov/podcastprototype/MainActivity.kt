@@ -40,8 +40,6 @@ open class MainActivity : Activity(), Playback.Listener {
         private set
     private lateinit var screen: Screen
     private lateinit var opml: OpmlUi
-    internal var newOnly = false
-        private set
     internal lateinit var downloads: EpisodeDownloads
         private set
     private val transferChanged: (String, Boolean) -> Unit = { id, structural ->
@@ -126,7 +124,6 @@ open class MainActivity : Activity(), Playback.Listener {
             replaceLibrary(updated)
             if (ready) screen.refreshEpisodes()
         }
-        newOnly = getSharedPreferences("episodes", MODE_PRIVATE).getBoolean("new-only", false)
         screen.loading()
         audio.feedGeneration++
         audio.watch(this, ::positionWriteFailed, ::listenedChanged) { !ready || visible || fetching || saving }
@@ -471,13 +468,6 @@ open class MainActivity : Activity(), Playback.Listener {
         audio.updateLibrary(state)
     }
 
-    internal fun chooseNewOnly(value: Boolean) {
-        if (newOnly == value || !ready) return
-        newOnly = value
-        getSharedPreferences("episodes", MODE_PRIVATE).edit().putBoolean("new-only", value).apply()
-        screen.refreshEpisodes()
-    }
-
     internal fun showOpml() {
         if (visible && ready && !saving && !fetching) opml.show()
     }
@@ -589,12 +579,16 @@ open class MainActivity : Activity(), Playback.Listener {
         }
     }
 
-    private fun removeDownload(episode: Podcast.Episode) {
-        AlertDialog.Builder(this).setTitle("Удалить скачанное?")
-            .setMessage("Подписка и позиция останутся. Для следующего воспроизведения понадобится интернет.")
+    internal fun removeDownload(episode: Podcast.Episode) {
+        if (!visible || saving) return
+        val mode = downloads.view(episode).mode
+        if (mode != TransferMode.READY && mode != TransferMode.FAILED) return
+        AlertDialog.Builder(this).setTitle(if (mode == TransferMode.READY) "Удалить скачанное?" else "Очистить загрузку?")
+            .setMessage("«${episode.title}»\n\nПодписка, позиция и отметка о прослушивании сохранятся.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить") { _, _ ->
                 try {
+                    if (downloads.view(episode).mode != mode) return@setPositiveButton
                     downloads.delete(episode)
                     disk.execute { runCatching { audio.order.forget(episode) } }
                 } catch (e: Exception) {
