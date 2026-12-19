@@ -274,7 +274,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 }, 48, 48)
             }
             app.settingsOpen -> header("Настройки", "back")
-            current != null -> header(current.title, "back", current)
+            current != null -> header(null, "back", current)
             else -> header(when {
                 app.offlineShelf -> "Загрузки"
                 app.timeline -> "Лента"
@@ -344,7 +344,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
     }
 
-    private fun header(name: String, back: String? = null, show: Podcast? = null) {
+    private fun header(name: String?, back: String? = null, show: Podcast? = null) {
         val bar = d.line(shell, d.box(true))
         bar.setPadding(d.dp(if (back == null) 20 else 6), d.dp(2), d.dp(10), d.dp(2))
         bar.minimumHeight = d.dp(54)
@@ -352,18 +352,22 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             d.add(bar, d.action(back, "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
             d.gap(bar, 4)
         }
-        val subscriptions = back == null && !app.timeline && !app.offlineShelf
-        val heading = d.title(name, if (subscriptions || back != null) 21 else 28, d.text, 2)
-        if (subscriptions) {
-            val key = "subscriptions"
-            val field = queryInput(key, "Поиск в подписках") { filterSubscriptions?.invoke(it) }
-            val control = SubscriptionSearch(app, d, heading, field, key in queries) { open ->
-                if (open) queries.putIfAbsent(key, "") else queries.remove(key)
-            }
-            search = control
-            d.add(bar, control.host, 0, AUTO, 1f)
-        } else d.add(bar, heading, 0, AUTO, 1f)
-        if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+        if (name == null) {
+            d.add(bar, View(app), 0, 1, 1f)
+        } else {
+            val subscriptions = back == null && !app.timeline && !app.offlineShelf
+            val heading = d.title(name, if (back == null && app.offlineShelf) 28 else 21, d.text, 2)
+            if (subscriptions) {
+                val key = "subscriptions"
+                val field = queryInput(key, "Поиск в подписках") { filterSubscriptions?.invoke(it) }
+                val control = SubscriptionSearch(app, d, heading, field, key in queries) { open ->
+                    if (open) queries.putIfAbsent(key, "") else queries.remove(key)
+                }
+                search = control
+                d.add(bar, control.host, 0, AUTO, 1f)
+            } else d.add(bar, heading, 0, AUTO, 1f)
+            if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
+        }
         if (show != null) {
             refresh = d.add(bar, d.action("refresh", "Обновить выпуски", d.accent, Color.TRANSPARENT) {
                 app.request(show.source, true)
@@ -648,14 +652,14 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
 
     private fun details(show: Podcast) {
         val hero = d.line(body, d.box(true))
-        d.add(hero, app.showArtwork(show), 84, 84)
-        d.gap(hero, 16)
+        d.add(hero, app.showArtwork(show), 72, 72)
+        d.gap(hero, 14)
         val names = d.add(hero, d.box(false), 0, AUTO, 1f)
-        d.line(names, d.title(show.title, 21, d.text, 4))
+        val title = d.line(names, d.title(show.title, 20, d.text, 4))
+        if (Build.VERSION.SDK_INT >= 28) title.isAccessibilityHeading = true
         d.gap(names, 7)
         d.line(names, d.label(if (show.episodes.isEmpty()) "Обновите, чтобы загрузить выпуски"
             else count(show.episodes.size), 14, d.muted))
-        d.gap(body, 8)
         val open = d.line(body, d.label("Описание подкаста", 14, d.accent, true))
         open.minHeight = d.dp(48)
         open.gravity = Gravity.CENTER_VERTICAL
@@ -665,8 +669,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }).setPositiveButton("Закрыть", null).show()
         }
         message = note()
-        d.line(body, d.title("Выпуски", 19, d.text, 2))
-        d.gap(body, 13)
+        d.line(body, d.title("Выпуски", 17, d.text, 2))
     }
 
     private fun opmlEntry() {
@@ -681,19 +684,31 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val row = d.line(body, d.box(true))
         for ((label, onlyNew) in listOf("Все" to false, "Новые" to true)) {
             val selected = app.newOnly == onlyNew
-            val option = d.add(row, d.label(label, 15, if (selected) d.accent else d.text, selected), 0, 48, 1f)
+            val option = d.add(row, d.label(label, 13, if (selected) d.accent else d.text, selected), AUTO, AUTO)
+            option.minWidth = d.dp(58)
             option.gravity = Gravity.CENTER
             option.isSelected = selected
-            d.tap(option, if (selected) d.tint else Color.TRANSPARENT, 12, label) {
-                app.chooseNewOnly(onlyNew)
+            d.tap(option, Color.TRANSPARENT, 8, label) { app.chooseNewOnly(onlyNew) }
+            d.pad(option, 8, 10)
+            if (selected) {
+                val line = d.rounded(d.accent, 1).apply { setSize(-1, d.dp(2)) }
+                option.foreground = android.graphics.drawable.LayerDrawable(arrayOf(line)).apply {
+                    setLayerGravity(0, Gravity.BOTTOM or Gravity.FILL_HORIZONTAL)
+                    setLayerInsetBottom(0, d.dp(6))
+                }
             }
+            if (!onlyNew) d.gap(row, 4)
         }
-        d.gap(body, 10)
         val outer = body
         val key = routeKey()
         if (!showPodcast) {
-            val sort = d.line(body, d.label(if (key in episodeAscending) "Сначала старые" else "Сначала новые", 14, d.accent))
-            sort.minHeight = d.dp(48); sort.gravity = Gravity.CENTER_VERTICAL
+            val order = if (key in episodeAscending) "Сначала старые" else "Сначала новые"
+            val sort = d.label(order, 13, d.accent)
+            val config = row.resources.configuration
+            val fits = config.fontScale <= (if (config.screenWidthDp < 360) 1.2f else 1.4f)
+            if (fits) d.add(row, sort, 0, AUTO, 1f)
+            else d.line(body, sort)
+            sort.gravity = Gravity.END or Gravity.CENTER_VERTICAL
             d.tap(sort, Color.TRANSPARENT, 9, "Сортировка выпусков по дате") {
                 if (!episodeAscending.add(key)) episodeAscending.remove(key)
                 show(0)
@@ -723,8 +738,20 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             queueCovers()
             bindPlayer(true)
         }
-        d.line(body, queryInput(key, "Поиск по выпускам", ::draw))
-        d.gap(body, 5)
+        val searchBox = d.line(body, FrameLayout(app))
+        val field = queryInput(key, "Поиск по выпускам", ::draw)
+        // Keep a 48 dp touch target while painting a 34 dp field at normal font scale.
+        val inset = d.dp(7)
+        field.background = android.graphics.drawable.InsetDrawable(d.rounded(d.card, 20), 0, inset, 0, inset)
+        field.setPaddingRelative(d.dp(37), inset, d.dp(12), inset)
+        field.textSize = 14f
+        field.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        searchBox.addView(field, FrameLayout.LayoutParams(ALL, AUTO))
+        val lens = d.symbol("search", d.muted)
+        lens.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        searchBox.addView(lens, FrameLayout.LayoutParams(d.dp(19), d.dp(19), Gravity.START or Gravity.CENTER_VERTICAL).apply {
+            marginStart = d.dp(12)
+        })
         results = d.line(outer, d.box(false))
         draw(queries[key].orEmpty())
     }
