@@ -212,6 +212,10 @@ class BackgroundPlaybackTest {
                     controls()?.flags?.and(Notification.FLAG_FOREGROUND_SERVICE) == 0
                 }
 
+                waitFor("Paused notification did not switch to Play before resume") {
+                    controls()?.actions?.map { it.title.toString() } ==
+                        listOf("Назад на 15 секунд", "Воспроизвести", "Вперёд на 30 секунд")
+                }
                 assertTrue(controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN,
                     KeyEvent.KEYCODE_MEDIA_PLAY, 0)))
                 controller.dispatchMediaButtonEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY, 0))

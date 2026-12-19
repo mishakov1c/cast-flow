@@ -126,7 +126,9 @@ class EpisodePlaybackService : Service() {
         session.isActive = true
         metadata()
         state(PlaybackState.STATE_BUFFERING)
-        if (!raise(notification(true))) {
+        // startForeground posts asynchronously. On resume the player is still paused
+        // until begin() below. Both notifications must already offer Pause.
+        if (!raise(notification(withSession = true, resuming = true))) {
             runtime.player.failed(Problem.PLAYBACK_SERVICE)
             finish()
             return
@@ -259,10 +261,10 @@ class EpisodePlaybackService : Service() {
         return Notification.Action.Builder(Icon.createWithResource(this, icon), getString(label), pending).build()
     }
 
-    private fun notification(withSession: Boolean): Notification {
+    private fun notification(withSession: Boolean, resuming: Boolean = false): Notification {
         val player = runtime.player
         val episode = if (withSession) player.episode else null
-        val playing = withSession && (player.playing || player.loading || !shown)
+        val playing = withSession && (resuming || runtime.playingOrLoading)
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_playback_notification)
             .setCategory(Notification.CATEGORY_TRANSPORT)
