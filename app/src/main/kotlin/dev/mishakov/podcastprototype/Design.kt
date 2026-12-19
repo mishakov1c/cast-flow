@@ -151,6 +151,14 @@ class Design(private val context: Context) {
             pen.style = Paint.Style.STROKE
             path.rewind()
             when (glyph) {
+                "search" -> {
+                    canvas.drawCircle(10.5f, 10.5f, 7f, pen)
+                    canvas.drawLine(15.5f, 15.5f, 21f, 21f, pen)
+                }
+                "close" -> {
+                    canvas.drawLine(6f, 6f, 18f, 18f, pen)
+                    canvas.drawLine(6f, 18f, 18f, 6f, pen)
+                }
                 "add" -> {
                     canvas.drawLine(4f, 12f, 20f, 12f, pen)
                     canvas.drawLine(12f, 4f, 12f, 20f, pen)

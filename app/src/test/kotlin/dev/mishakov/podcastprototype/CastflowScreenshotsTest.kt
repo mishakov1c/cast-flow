@@ -205,6 +205,42 @@ class CastflowScreenshotsTest {
         }
     }
 
+    private fun checkMiniPlayerTransitions(app: MainActivity, root: View) {
+        val button = descendants(root).single { it.contentDescription == "Воспроизвести" }
+        val mini = requireNotNull(button.parent).parent as View
+        fun bounds(view: View) = Rect().also { assertTrue(view.getGlobalVisibleRect(it)) }
+        fun layout() {
+            app.changed(true)
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+        }
+        layout()
+        val initial = bounds(mini) to bounds(button)
+        fun check(action: String) {
+            layout()
+            assertEquals(action, button.contentDescription)
+            assertEquals(initial, bounds(mini) to bounds(button))
+        }
+        app.player.loading = true
+        check("Отменить загрузку")
+        assertNotNull(label(mini, "Загрузка аудио…"))
+        snapshot(root, "mini-loading.png")
+        app.player.loading = false
+        app.player.playing = true
+        check("Пауза")
+        assertNull(label(mini, "Загрузка аудио…"))
+        app.player.playing = false
+        check("Воспроизвести")
+        app.player.playing = true
+        check("Пауза")
+        app.player.playing = false
+        val failure = "Не удалось воспроизвести выпуск. Проверьте подключение к сети."
+        app.player.error = failure
+        layout()
+        assertNotNull(label(mini, failure))
+        app.player.error = null
+        check("Воспроизвести")
+    }
+
     @Test fun downloadsAndTheFullPlayerFitOnATallPhone() {
         val context = RuntimeEnvironment.getApplication()
         val source = "https://example.invalid/city.xml"
@@ -249,6 +285,7 @@ class CastflowScreenshotsTest {
             assertEquals(2, descendants(root).count { it.contentDescription?.startsWith("Действия выпуска: ") == true })
             assertEquals(0, descendants(root).filterIsInstance<TextView>().count { it.text == "Скачано" })
             snapshot(root, "07-downloads-tall.png")
+            checkMiniPlayerTransitions(app, root)
 
             assertTrue(first.same(app.player.episode))
             app.player.setSpeed(14)
@@ -355,6 +392,28 @@ class CastflowScreenshotsTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun narrowSubscriptionHeaderFitsBesideAllThreeActions() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val app = controller.get()
+            ready(app)
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+            val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+            val title = requireNotNull(label(root, "Мои подписки"))
+            assertTrue(title.lineCount > 0)
+            for (i in 0 until title.lineCount) assertEquals(0, requireNotNull(title.layout).getEllipsisCount(i))
+            val controls = listOf("Поиск в подписках", "Добавить подкаст", "Настройки").map { action ->
+                descendants(root).single { it.contentDescription == action }
+            }
+            fun bounds(view: View) = Rect().also { assertTrue(view.getGlobalVisibleRect(it)) }
+            val areas = (listOf(title) + controls).map(::bounds)
+            assertTrue(areas.zipWithNext().all { (left, right) -> left.right <= right.left })
+            assertNotNull(label(root, "Подписки"))
+            saveImage(root, "subscriptions-narrow.png")
+        }
+    }
+
     @Test fun compactRoutesUseLiveUiWithLocalSearchAndPersistedGrid() {
         val context = RuntimeEnvironment.getApplication()
         Library(context).use { store ->
@@ -374,7 +433,20 @@ class CastflowScreenshotsTest {
             snapshot(root, "compact-subscriptions.png")
             click("Сетка")
             snapshot(root, "compact-grid.png")
-            val field = descendants(root).filterIsInstance<android.widget.EditText>().single()
+            fun editors() = descendants(root).filterIsInstance<android.widget.EditText>()
+            fun settle() = shadowOf(Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS)
+            fun rowY() = IntArray(2).also { requireNotNull(label(root, "Январь")).getLocationOnScreen(it) }[1]
+            settle()
+            val initialY = rowY()
+            assertFalse(editors().any())
+            val lens = descendants(root).single { it.contentDescription == "Поиск в подписках" }
+            assertTrue(lens.width >= Design(app).dp(48) && lens.height >= Design(app).dp(48))
+            assertTrue(lens.performClick())
+            settle()
+            assertEquals(initialY, rowY())
+            val field = editors().single()
+            assertTrue(field.hasFocus())
+            snapshot(root, "compact-search.png")
             field.setText("Январь")
             shadowOf(Looper.getMainLooper()).idle()
             assertNotNull(label(root, "Январь"))
@@ -393,7 +465,24 @@ class CastflowScreenshotsTest {
             snapshot(root, "compact-settings.png")
             app.goBack()
             click("Подписки")
-            assertEquals("Январь", descendants(root).filterIsInstance<android.widget.EditText>().single().text.toString())
+            assertEquals("Январь", editors().single().text.toString())
+            click("Список")
+            assertEquals("Январь", editors().single().text.toString())
+            assertNull(label(root, "Альфа"))
+            click("Закрыть поиск")
+            settle()
+            assertFalse(editors().any())
+            assertNotNull(label(root, "Альфа"))
+            click("Поиск в подписках")
+            settle()
+            assertTrue(editors().single().text.isEmpty())
+            editors().single().setText("Нет такого подкаста")
+            assertNotNull(label(root, "Подписки не найдены."))
+            app.goBack()
+            settle()
+            assertFalse(app.isFinishing)
+            assertFalse(editors().any())
+            assertNotNull(label(root, "Январь"))
             val add = descendants(root).first { it.contentDescription == "Добавить подкаст" }
             assertEquals(Design(app).dp(48), add.layoutParams.width)
             assertEquals(Design(app).dp(48), add.layoutParams.height)

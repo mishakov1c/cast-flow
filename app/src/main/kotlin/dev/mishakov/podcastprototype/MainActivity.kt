@@ -243,6 +243,7 @@ open class MainActivity : Activity(), Playback.Listener {
                 screen.restore()
             }
             timeline || offlineShelf -> section(false)
+            screen.closeSearch() -> return
             else -> finish()
         }
     }
@@ -271,6 +272,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
     fun details(show: Podcast) {
         if (fetching || saving) return
+        dismissKeyboard()
         screen.remember()
         channel = show.source
         screen.show(0)

@@ -288,25 +288,27 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
             (artwork.parent as View).contentDescription = "Открыть плеер: " + ep.title
         }
         bound = ep
+        val waiting = player.loading || app.playbackPending
         if (structural) {
             button.set(glyph(player, app.playbackPending), action(player, app.playbackPending))
             speed?.apply {
                 text = speedText(player.speedTenths)
                 speedTarget?.contentDescription = "Скорость воспроизведения: " + text
             }
-            val note = player.error ?: if (player.loading || app.playbackPending) "Загрузка аудио…" else ""
+            // A transient service/decoder wait must not add a row to the mini player.
+            val note = player.error ?: if (mini == null && waiting) "Загрузка аудио…" else ""
             status.visibility = if (note.isEmpty()) View.GONE else View.VISIBLE
             status.setTextColor(if (player.error == null) d.muted else d.error)
             status.text = note
         }
         progress?.let { bar ->
-            bar.isIndeterminate = player.loading || app.playbackPending
+            bar.isIndeterminate = waiting
             bar.max = maxOf(1, player.duration)
             bar.progress = if (player.duration > 0) player.position else 0
-            caption.text = app.getString(R.string.progress_line, clock(player.position), ep.show)
+            caption.text = if (waiting && player.error == null) "Загрузка аудио…"
+                else app.getString(R.string.progress_line, clock(player.position), ep.show)
         }
         seek?.let { slider ->
-            val waiting = player.loading || app.playbackPending
             slider.isEnabled = player.duration > 0 && !waiting
             back.isEnabled = !waiting
             ahead.isEnabled = !waiting

@@ -118,6 +118,10 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private val transfers = mutableMapOf<String, Pair<Podcast.Episode, TextView>>()
     private val history = ArrayDeque<Anchor>()
     private var rssSheet: Dialog? = null
+    private var search: SubscriptionSearch? = null
+    private var filterSubscriptions: ((String) -> Unit)? = null
+
+    fun closeSearch() = search?.collapse() == true
     private lateinit var body: LinearLayout
     private var scroll: ScrollView? = null
     private class RowCover(val view: Design.Artwork, val episode: String, val show: String, val download: Boolean) {
@@ -232,6 +236,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun show(y: Int) {
+        search = null
+        filterSubscriptions = null
         val restore = deferredAnchor
         deferredAnchor = null
         anchors.clear()
@@ -272,7 +278,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             else -> header(when {
                 app.offlineShelf -> "Загрузки"
                 app.timeline -> "Лента"
-                else -> "Подписки"
+                else -> "Мои подписки"
             })
         }
         val target = d.add(shell, ScrollView(app), ALL, 0, 1f)
@@ -346,7 +352,17 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             d.add(bar, d.action(back, "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
             d.gap(bar, 4)
         }
-        val heading = d.add(bar, d.title(name, if (back == null) 28 else 21, d.text, 2), 0, AUTO, 1f)
+        val subscriptions = back == null && !app.timeline && !app.offlineShelf
+        val heading = d.title(name, if (subscriptions || back != null) 21 else 28, d.text, 2)
+        if (subscriptions) {
+            val key = "subscriptions"
+            val field = queryInput(key, "Поиск в подписках") { filterSubscriptions?.invoke(it) }
+            val control = SubscriptionSearch(app, d, heading, field, key in queries) { open ->
+                if (open) queries.putIfAbsent(key, "") else queries.remove(key)
+            }
+            search = control
+            d.add(bar, control.host, 0, AUTO, 1f)
+        } else d.add(bar, heading, 0, AUTO, 1f)
         if (Build.VERSION.SDK_INT >= 28) heading.isAccessibilityHeading = true
         if (show != null) {
             refresh = d.add(bar, d.action("refresh", "Обновить выпуски", d.accent, Color.TRANSPARENT) {
@@ -531,8 +547,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         d.add(parent, View(app).apply { setBackgroundColor(d.outline); alpha = .42f }, ALL, 1)
     }
 
-    private fun queryField(key: String, hint: String, onChange: (String) -> Unit) {
-        val input = d.add(body, EditText(app), ALL, AUTO)
+    private fun queryInput(key: String, hint: String, onChange: (String) -> Unit): EditText {
+        val input = EditText(app)
         input.hint = hint
         input.contentDescription = hint
         input.setSingleLine()
@@ -556,7 +572,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
             override fun afterTextChanged(s: Editable?) = Unit
         })
-        d.gap(body, 5)
+        return input
     }
 
     private fun subscriptions() {
@@ -609,7 +625,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 }
             } finally { body = outer; queueCovers() }
         }
-        queryField("subscriptions", "Поиск в подписках", ::draw)
+        filterSubscriptions = ::draw
         results = d.line(outer, d.box(false))
         draw(queries["subscriptions"].orEmpty())
     }
@@ -707,7 +723,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             queueCovers()
             bindPlayer(true)
         }
-        queryField(key, "Поиск по выпускам", ::draw)
+        d.line(body, queryInput(key, "Поиск по выпускам", ::draw))
+        d.gap(body, 5)
         results = d.line(outer, d.box(false))
         draw(queries[key].orEmpty())
     }
