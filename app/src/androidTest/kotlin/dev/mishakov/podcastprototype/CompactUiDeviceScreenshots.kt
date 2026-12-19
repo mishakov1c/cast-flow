@@ -161,6 +161,17 @@ class CompactUiDeviceScreenshots {
                 await("Mini player did not seek -15 sec") { it.player.position in 13_000..23_000 && !it.expanded }
                 scenario.onActivity { click(it, "Лента") }
                 probe.waitForIdleSync()
+                scenario.onActivity { app ->
+                    val target = "Действия выпуска: " + seeded.first().title
+                    val menu = views(app.window.decorView).first { candidate ->
+                        candidate.contentDescription == target && views(candidate.parent as View)
+                            .any { it.contentDescription == "Скачано" }
+                    }
+                    assertTrue(menu.performClick())
+                }
+                shot(prefix, "episode-menu")
+                probe.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                probe.waitForIdleSync()
                 fun feedScroll(app: MainActivity) = views(app.window.decorView).filterIsInstance<ScrollView>().first()
                 scenario.onActivity { app ->
                     val feed = feedScroll(app)

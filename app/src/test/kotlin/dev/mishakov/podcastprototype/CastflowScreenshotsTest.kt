@@ -488,6 +488,14 @@ class CastflowScreenshotsTest {
             assertFeedMarker(root, first.title, "23:57", "Скачано")
             assertFeedMarker(root, second.title, "33:00", "Доступно для скачивания")
             saveImage(root, "feed-status-both.png")
+            assertTrue(descendants(root).single { it.contentDescription == "Действия выпуска: " + first.title }.performClick())
+            val menu = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+            val actionsMenu = descendants(requireNotNull(menu.window).decorView)
+            assertTrue(actionsMenu.none { it.contentDescription?.toString().orEmpty() in setOf("Описание выпуска", "Скачать",
+                "Удалить скачанное", "Очистить загрузку") })
+            assertTrue(actionsMenu.single { it.contentDescription == EpisodeShare.LABEL }.isClickable)
+            assertTrue(actionsMenu.single { it.contentDescription == "Отметить прослушанным" }.isClickable)
+            menu.dismiss()
         }
     }
 
@@ -547,6 +555,27 @@ class CastflowScreenshotsTest {
                 fun top(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }[1]
                 assertTrue(top(stamp) + stamp.height <= top(duration))
                 saveImage(root, "feed-status-large.png")
+
+                val other = app.library.feed.first { !it.same(app.player.episode) }
+                val previous = app.player.episode
+                assertTrue(descendants(root).single {
+                    it.contentDescription == "Действия выпуска: " + other.title
+                }.performClick())
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                val menu = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
+                val surface = requireNotNull(menu.window).decorView
+                val actions = descendants(surface).filter { it.isClickable && it.contentDescription != null }.toList()
+                for (name in listOf("Описание выпуска", "Скачать", EpisodeShare.LABEL, "Отметить прослушанным")) {
+                    val action = actions.single { it.contentDescription == name }
+                    assertTrue(action.height >= Design(app).dp(48))
+                    assertTrue(requireNotNull(label(action, name)).layout.let { layout ->
+                        layout != null && (0 until layout.lineCount).all { layout.getEllipsisCount(it) == 0 }
+                    })
+                }
+                saveImage(surface, "feed-menu-large.png")
+                assertTrue(actions.single { it.contentDescription == "Описание выпуска" }.performClick())
+                assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing)
+                assertTrue(app.player.episode === previous && !app.player.playing && !app.player.loading)
             }
         } finally { RuntimeEnvironment.setFontScale(1f) }
     }

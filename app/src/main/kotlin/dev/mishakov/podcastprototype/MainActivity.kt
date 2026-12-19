@@ -537,34 +537,64 @@ open class MainActivity : Activity(), Playback.Listener {
 
     internal fun episodeActions(episode: Podcast.Episode) {
         if (!visible || saving) return
-        val view = downloads.view(episode)
-        val operation = when (view.mode) {
-            TransferMode.NONE -> "Скачать"
-            TransferMode.QUEUED, TransferMode.DOWNLOADING -> "Отменить загрузку"
-            TransferMode.READY -> "Удалить скачанное"
-            TransferMode.FAILED -> "Повторить загрузку"
-        }
-        val wasListened = library.listenedTo(episode)
-        val choices = buildList {
-            add("Описание выпуска")
-            add(operation)
-            add(EpisodeShare.LABEL)
-            if (view.mode == TransferMode.FAILED) add("Очистить загрузку")
-            add(if (wasListened) "Отметить новым" else "Отметить прослушанным")
-        }
-        AlertDialog.Builder(this).setTitle(episode.title).setItems(choices.toTypedArray()) { _, which ->
-            when (which) {
-                0 -> describe(episode)
-                1 -> when (view.mode) {
-                    TransferMode.QUEUED, TransferMode.DOWNLOADING -> downloads.cancel(episode)
-                    TransferMode.READY -> removeDownload(episode)
-                    else -> requestDownload(episode)
-                }
-                2 -> shareEpisode(episode)
-                choices.lastIndex -> audio.markListened(episode, !wasListened)
-                else -> removeDownload(episode)
+        val d = Design(this)
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setTitle(episode.title)
+        val card = d.box(false)
+        d.pad(card, 12, 10)
+        val header = d.line(card, d.box(true))
+        val title = d.add(header, d.title(episode.title, 17, d.text, 2), 0, Design.AUTO, 1f)
+        d.pad(title, 10, 6)
+        if (Build.VERSION.SDK_INT >= 28) title.isAccessibilityHeading = true
+        d.add(header, d.action("close", "Закрыть", d.muted, Color.TRANSPARENT, dialog::dismiss), 48, 48)
+        d.gap(card, 4)
+        d.add(card, View(this), Design.ALL, 1).setBackgroundColor(d.outline)
+        d.gap(card, 4)
+
+        fun action(icon: String, text: String, run: () -> Unit) {
+            val row = d.line(card, d.box(true))
+            d.pad(row, 10, 9)
+            d.add(row, d.symbol(icon, d.accent), 24, 24).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            d.gap(row, 14)
+            d.add(row, d.label(text, 16, d.text), 0, Design.AUTO, 1f)
+                .importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            d.tap(row, Color.TRANSPARENT, 12, text) {
+                dialog.dismiss()
+                run()
             }
-        }.setNegativeButton("Закрыть", null).show()
+        }
+
+        // Only the selected episode has a player shortcut that does not start playback.
+        if (!episode.same(player.episode) || (fetching && !expanded))
+            action("description", "Описание выпуска") { describe(episode) }
+        when (downloads.view(episode).mode) {
+            TransferMode.NONE -> action("download", "Скачать") { requestDownload(episode) }
+            TransferMode.QUEUED, TransferMode.DOWNLOADING ->
+                action("stop", "Отменить загрузку") { downloads.cancel(episode) }
+            TransferMode.FAILED -> action("refresh", "Повторить загрузку") { requestDownload(episode) }
+            TransferMode.READY -> Unit // Removal belongs to the Downloads screen.
+        }
+        action("share", EpisodeShare.LABEL) { shareEpisode(episode) }
+        val listened = library.listenedTo(episode)
+        action(if (listened) "refresh" else "downloaded",
+            if (listened) "Отметить новым" else "Отметить прослушанным") {
+            audio.markListened(episode, !listened)
+        }
+        dialog.setContentView(ScrollView(this).apply {
+            background = d.rounded(d.card, 22).apply { setStroke(d.dp(1), d.outline) }
+            clipToOutline = true
+            addView(card)
+        })
+        dialog.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setBackgroundDrawableResource(android.R.color.transparent)
+            attributes = attributes.apply { y = d.dp(12) }
+        }
+        dialog.setCanceledOnTouchOutside(true)
+        showPlayerSheet(dialog)
+        val width = (resources.configuration.screenWidthDp - 24).coerceIn(1, 440)
+        dialog.window?.setLayout(d.dp(width), Design.AUTO)
     }
 
     internal fun requestDownload(episode: Podcast.Episode, via: Transport = transport) {

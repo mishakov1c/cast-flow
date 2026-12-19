@@ -294,7 +294,7 @@ jobs:
                             'launcher-masks.png', 'compact-search.png', 'mini-loading.png', 'subscriptions-narrow.png',
                             'compact-feed.png', 'compact-downloads.png', 'compact-settings.png', 'update-current.png',
                             'update-available.png', 'update-large-font.png',
-                            'feed-status-both.png', 'feed-status-large.png'}
+                            'feed-status-both.png', 'feed-status-large.png', 'feed-menu-large.png'}
           assert {s.name for s in shots} == expected_shots and all(s.stat().st_size > 0 for s in shots)
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY
