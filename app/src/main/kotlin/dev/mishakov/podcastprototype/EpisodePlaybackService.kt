@@ -52,6 +52,17 @@ class EpisodePlaybackService : Service() {
     private var episodeShown = ""
     private var durationShown = -1
     private val idle = Runnable { if (!runtime.playingOrLoading && !runtime.pending) finish() }
+    private val verifyPaused = Runnable {
+        if (!shown || closing || foreground || runtime.playingOrLoading || runtime.pending) return@Runnable
+        // Android can finish detaching the old foreground notice after notify(Play).
+        // Only repair an existing Pause action for this selection. A dismissed
+        // notice or an action issued for another selection must stay untouched.
+        val posted = try {
+            notifications.activeNotifications.firstOrNull { it.id == NOTIFICATION && it.tag == null }
+        } catch (_: RuntimeException) { null }
+        val current = posted?.notification?.actions?.getOrNull(1)?.actionIntent ?: return@Runnable
+        if (current == pauseAction().actionIntent) publishNotification()
+    }
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) runtime.pause()
@@ -123,6 +134,7 @@ class EpisodePlaybackService : Service() {
     private fun resume(network: Transport? = null) {
         if (runtime.player.episode == null || runtime.playingOrLoading || closing) return
         main.removeCallbacks(idle)
+        main.removeCallbacks(verifyPaused)
         session.isActive = true
         metadata()
         state(PlaybackState.STATE_BUFFERING)
@@ -173,6 +185,8 @@ class EpisodePlaybackService : Service() {
             if (foreground) {
                 stopForeground(STOP_FOREGROUND_DETACH)
                 foreground = false
+                main.removeCallbacks(verifyPaused)
+                main.postDelayed(verifyPaused, 500L)
             }
             publishNotification()
             main.removeCallbacks(idle)
@@ -261,6 +275,8 @@ class EpisodePlaybackService : Service() {
         return Notification.Action.Builder(Icon.createWithResource(this, icon), getString(label), pending).build()
     }
 
+    private fun pauseAction() = action(PAUSE, R.drawable.ic_playback_pause, R.string.playback_pause, 8314)
+
     private fun notification(withSession: Boolean, resuming: Boolean = false): Notification {
         val player = runtime.player
         val episode = if (withSession) player.episode else null
@@ -279,7 +295,7 @@ class EpisodePlaybackService : Service() {
             builder.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
                 .setShowActionsInCompactView(0, 1, 2))
                 .addAction(action(BACK, R.drawable.ic_playback_rewind, R.string.playback_back15, 8313))
-                .addAction(if (playing) action(PAUSE, R.drawable.ic_playback_pause, R.string.playback_pause, 8314)
+                .addAction(if (playing) pauseAction()
                     else action(PLAY, R.drawable.ic_playback_start, R.string.playback_play, 8315))
                 .addAction(action(AHEAD, R.drawable.ic_playback_forward, R.string.playback_ahead30, 8316))
                 .setDeleteIntent(action(CLOSE, R.drawable.ic_playback_pause, R.string.playback_close, 8317).actionIntent)
@@ -290,6 +306,7 @@ class EpisodePlaybackService : Service() {
     private fun finish() {
         if (closing) return
         closing = true
+        main.removeCallbacks(verifyPaused)
         runtime.stop()
         main.removeCallbacks(idle)
         observeNoisy(false)

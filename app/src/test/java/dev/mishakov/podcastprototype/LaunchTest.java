@@ -4,6 +4,7 @@ package dev.mishakov.podcastprototype;
 import static dev.mishakov.podcastprototype.Samples.*;
 import static org.junit.Assert.*;
 import static org.robolectric.Shadows.shadowOf;
+import android.app.NotificationManager;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -210,8 +211,17 @@ public class LaunchTest {
             waitFor(()->a.getPlayer().playing || a.getPlayer().error!=null);
             assertNull(a.getPlayer().error);
             assertEquals(1,a.mediaHits.get());
+            NotificationManager notices = a.service.get().getSystemService(NotificationManager.class);
+            assertEquals(1,notices.getActiveNotifications().length);
+            android.service.notification.StatusBarNotification active = notices.getActiveNotifications()[0];
+            assertEquals("Пауза",active.getNotification().actions[1].title.toString());
             tap(tag(a,"Пауза"));
             assertFalse(a.getPlayer().playing);
+            // Reproduce a late write of the detached foreground notification.
+            notices.notify(active.getId(),active.getNotification());
+            assertEquals("Пауза",notices.getActiveNotifications()[0].getNotification().actions[1].title.toString());
+            shadowOf(Looper.getMainLooper()).idleFor(750,TimeUnit.MILLISECONDS);
+            assertEquals("Воспроизвести",notices.getActiveNotifications()[0].getNotification().actions[1].title.toString());
             snapshot(a,"03-mini");
             tap(tag(a,"Открыть плеер: Звук & город"));
             tap(tag(a,"Вперёд на 30 секунд"));
@@ -225,6 +235,9 @@ public class LaunchTest {
             tap(tag(a,"Воспроизвести"));
             assertTrue(a.getPlayer().playing);
             tap(tag(a,"Пауза"));
+            notices.cancel(active.getId());
+            shadowOf(Looper.getMainLooper()).idleFor(750,TimeUnit.MILLISECONDS);
+            assertEquals("Do not recreate a dismissed player",0,notices.getActiveNotifications().length);
             tap(tag(a,"Назад"));
             tap(tag(a,"Назад"));
             tap(tag(a,"Лента"));
