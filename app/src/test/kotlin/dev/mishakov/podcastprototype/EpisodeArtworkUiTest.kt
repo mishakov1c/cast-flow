@@ -147,6 +147,18 @@ class EpisodeArtworkUiTest {
             assertTrue(items.single { it.contentDescription == "Поделиться выпуском" }.performClick())
             val message = requireNotNull(sharedText())
             assertTrue(message.contains(title))
+            val selected = ui.player.episode
+            val position = ui.player.position
+            assertTrue(row(root, title).performClick())
+            layout(root)
+            assertTrue(ui.preview?.same(selected) == true)
+            assertTrue(descendants(root).filterIsInstance<TextView>().any { it.text.toString() == description })
+            assertTrue(descendants(root).first { it.contentDescription == "Поделиться выпуском" }.performClick())
+            assertEquals(message, sharedText())
+            assertTrue(ui.player.episode === selected && ui.player.position == position && !ui.player.playing && !ui.player.loading)
+            ui.goBack()
+            layout(root)
+            assertTrue(ui.channel == Samples.FEED && ui.preview == null)
             assertTrue(descendants(root).first { it.contentDescription == "Открыть плеер: $title" }.performClick())
             assertTrue(descendants(root).first { it.contentDescription == "Описание выпуска" }.performClick())
             val details = ShadowAlertDialog.getLatestAlertDialog()

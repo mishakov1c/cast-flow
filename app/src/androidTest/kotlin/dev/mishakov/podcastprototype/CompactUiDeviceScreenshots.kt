@@ -64,7 +64,8 @@ class CompactUiDeviceScreenshots {
                 val title = "Подкаст $i — длинное название из нескольких слов"
                 db.save(Podcast(source, title, List(6) { n ->
                     Podcast.Episode(source, title, "Выпуск $n — проверяем длинные названия на экране",
-                        "https://example.invalid/compact-$i-$n.mp3", 2543, 1_768_000_000_000L + 86400000L * n)
+                        "https://example.invalid/compact-$i-$n.mp3", 2543, 1_768_000_000_000L + 86400000L * n,
+                        "Идём вдоль набережной, слушаем ночной город и узнаём, как записывают звуки улиц.")
                 }, "", "Описание подкаста для проверки компактной шапки."), false)
             }
         }
@@ -132,9 +133,23 @@ class CompactUiDeviceScreenshots {
                     val nodes = views(app.window.decorView)
                     assertEquals(2, nodes.count { it.contentDescription?.startsWith("Удалить скачанное: ") == true })
                     assertTrue(nodes.none { it.contentDescription?.startsWith("Действия выпуска: ") == true })
-                    val row = nodes.first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
-                    assertTrue(row is ViewGroup && !row.isLongClickable)
+                    val play = nodes.first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
+                    val tile = play.parent as ViewGroup
+                    val row = tile.parent as ViewGroup
+                    assertTrue(row.isClickable && !row.isLongClickable)
+                    assertTrue(views(tile).any { it is Design.Artwork })
+                    val previous = app.player.episode
                     assertTrue(row.performClick())
+                    assertTrue(seeded.first().same(app.preview) && app.player.episode === previous && !app.player.playing)
+                    click(app, "Назад")
+                }
+                probe.waitForIdleSync()
+                scenario.onActivity { app ->
+                    val play = views(app.window.decorView).first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
+                    val cover = views(play.parent as View).filterIsInstance<Design.Artwork>().single()
+                    assertTrue(play.width >= Design(app).dp(48) && play.height == play.width)
+                    assertTrue(play.width == cover.width && play.top == cover.top && play.left == cover.left)
+                    assertTrue(play.performClick())
                 }
                 fun await(label: String, condition: (MainActivity) -> Boolean) {
                     val until = SystemClock.elapsedRealtime() + 15_000
@@ -177,8 +192,22 @@ class CompactUiDeviceScreenshots {
                     val feed = feedScroll(app)
                     feed.scrollTo(0, 120)
                     assertEquals(120, feed.scrollY)
-                    click(app, "Открыть плеер: " + seeded.first().title)
+                    val entry = views(feed).first { it.contentDescription?.startsWith("Действия выпуска: ") == true }
+                    assertTrue((entry.parent as View).performClick())
+                    val page = requireNotNull(app.preview)
+                    assertTrue(!page.same(app.player.episode) && seeded.first().same(app.player.episode) && app.player.playing)
+                    assertTrue(views(app.window.decorView).filterIsInstance<TextView>().any { it.text.toString() == page.description })
                 }
+                shot(prefix, "episode-details")
+                scenario.recreate()
+                await("Episode preview or current playback lost on recreation") {
+                    it.ready && it.preview != null && !it.expanded && seeded.first().same(it.player.episode) && it.player.playing
+                }
+                scenario.onActivity { click(it, "Назад") }
+                await("Feed position lost after leaving episode details") {
+                    it.timeline && it.preview == null && feedScroll(it).scrollY == 120
+                }
+                scenario.onActivity { click(it, "Открыть плеер: " + seeded.first().title) }
                 shot(prefix, "full-player")
                 scenario.onActivity { app ->
                     assertTrue(app.expanded)

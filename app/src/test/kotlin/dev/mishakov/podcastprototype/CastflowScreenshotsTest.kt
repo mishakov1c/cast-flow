@@ -448,7 +448,9 @@ class CastflowScreenshotsTest {
             val bin = bins.first { it.contentDescription == "Удалить скачанное: " + second.title }
             val row = bin.parent as ViewGroup
             assertTrue(row.isClickable && !row.isLongClickable)
-            assertEquals(listOf(bin), descendants(row).filter { it !== row && it.isClickable }.toList())
+            val play = descendants(row).single { it.contentDescription == "Воспроизвести: " + second.title }
+            assertEquals(listOf(play, bin), descendants(row).filter { it !== row && it.isClickable }.toList())
+            assertTrue(descendants(play.parent as View).any { it is Design.Artwork })
             assertTrue(bin.performClick())
             val confirm = ShadowAlertDialog.getLatestAlertDialog()
             assertTrue(confirm.isShowing)
@@ -458,6 +460,15 @@ class CastflowScreenshotsTest {
             assertNotNull(downloads.offline(second))
             assertEquals(0, descendants(root).filterIsInstance<TextView>().count { it.text == "Скачано" })
             snapshot(root, "07-downloads-tall.png")
+            val active = app.player.episode
+            val position = app.player.position
+            assertTrue(row.performClick())
+            assertTrue(second.same(app.preview))
+            assertTrue(app.player.episode === active && app.player.position == position && !app.player.playing)
+            assertNotNull(label(root, second.description))
+            assertTrue(descendants(root).none { it.contentDescription?.startsWith("Удалить скачанное") == true })
+            assertTrue(descendants(root).single { it.contentDescription == "Назад" }.performClick())
+            assertTrue(app.offlineShelf && app.preview == null && app.player.episode === active)
             checkMiniPlayerTransitions(app, root)
 
             assertTrue(first.same(app.player.episode))
@@ -565,7 +576,8 @@ class CastflowScreenshotsTest {
                 val menu = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
                 val surface = requireNotNull(menu.window).decorView
                 val actions = descendants(surface).filter { it.isClickable && it.contentDescription != null }.toList()
-                for (name in listOf("Описание выпуска", "Скачать", EpisodeShare.LABEL, "Отметить прослушанным")) {
+                assertTrue(actions.none { it.contentDescription == "Описание выпуска" })
+                for (name in listOf("Скачать", EpisodeShare.LABEL, "Отметить прослушанным")) {
                     val action = actions.single { it.contentDescription == name }
                     assertTrue(action.height >= Design(app).dp(48))
                     assertTrue(requireNotNull(label(action, name)).layout.let { layout ->
@@ -573,8 +585,21 @@ class CastflowScreenshotsTest {
                     })
                 }
                 saveImage(surface, "feed-menu-large.png")
-                assertTrue(actions.single { it.contentDescription == "Описание выпуска" }.performClick())
-                assertTrue(ShadowAlertDialog.getLatestAlertDialog().isShowing)
+                assertTrue(actions.single { it.contentDescription == "Закрыть" }.performClick())
+                assertTrue(row.performClick())
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                assertTrue(longEpisode.same(app.preview))
+                assertNotNull(label(root, "Автор не добавил описание к выпуску."))
+                assertTrue(descendants(root).filterIsInstance<TextView>().any {
+                    it.text.contains("28 сентября 2024") && it.text.contains("2:38:18")
+                })
+                for (name in listOf("Воспроизвести: " + longEpisode.title, EpisodeShare.LABEL)) {
+                    val control = descendants(root).single { it.contentDescription == name }
+                    assertTrue(control.isClickable && control.height >= Design(app).dp(48))
+                }
+                saveImage(root, "episode-details-large.png")
+                app.goBack()
+                assertTrue(app.timeline && app.preview == null)
                 assertTrue(app.player.episode === previous && !app.player.playing && !app.player.loading)
             }
         } finally { RuntimeEnvironment.setFontScale(1f) }

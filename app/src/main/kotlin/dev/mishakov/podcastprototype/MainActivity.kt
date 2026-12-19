@@ -61,6 +61,8 @@ open class MainActivity : Activity(), Playback.Listener {
         private set
     var adding = false
         private set
+    internal var preview: Podcast.Episode? = null
+        private set
     var expanded = false
         private set
     var settingsOpen = false
@@ -140,7 +142,11 @@ open class MainActivity : Activity(), Playback.Listener {
                     audio.restore(current)
                     if (channel?.let { !current.shows.containsKey(it) } == true) channel = null
                     expanded = state?.getBoolean("castflow-player") == true && player.episode != null
-                    if (expanded) screen.restorePlayer() else screen.restoreShelf()
+                    state?.getString("castflow-preview-source")?.let { source ->
+                        val audioUrl = state.getString("castflow-preview-audio")
+                        preview = current.shows[source]?.episodes?.firstOrNull { it.audio == audioUrl }
+                    }
+                    if (expanded || preview != null) screen.restoreDetails() else screen.restoreShelf()
                 }
             } catch (_: RuntimeException) {
                 post { screen.storageError(::recreate) }
@@ -155,6 +161,10 @@ open class MainActivity : Activity(), Playback.Listener {
         out.putBoolean("castflow-player", expanded)
         out.putBoolean("castflow-settings", settingsOpen)
         out.putString("castflow-channel", channel)
+        preview?.let {
+            out.putString("castflow-preview-source", it.source)
+            out.putString("castflow-preview-audio", it.audio)
+        }
         if (::screen.isInitialized && ready) screen.saveUiState(out)
     }
 
@@ -230,6 +240,10 @@ open class MainActivity : Activity(), Playback.Listener {
                 expanded = false
                 screen.restore()
             }
+            preview != null -> {
+                preview = null
+                screen.restore()
+            }
             adding -> screen.closeRssSheet()
             settingsOpen -> {
                 settingsOpen = false
@@ -261,6 +275,7 @@ open class MainActivity : Activity(), Playback.Listener {
         timeline = feed
         offlineShelf = offline
         expanded = false
+        preview = null
         adding = false
         settingsOpen = false
         channel = null
@@ -272,6 +287,14 @@ open class MainActivity : Activity(), Playback.Listener {
         dismissKeyboard()
         screen.remember()
         channel = show.source
+        screen.show(0)
+    }
+
+    internal fun openEpisode(episode: Podcast.Episode) {
+        if (fetching || saving || preview != null || expanded) return
+        dismissKeyboard()
+        screen.remember()
+        preview = episode
         screen.show(0)
     }
 
@@ -565,9 +588,6 @@ open class MainActivity : Activity(), Playback.Listener {
             }
         }
 
-        // Only the selected episode has a player shortcut that does not start playback.
-        if (!episode.same(player.episode) || (fetching && !expanded))
-            action("description", "Описание выпуска") { describe(episode) }
         when (downloads.view(episode).mode) {
             TransferMode.NONE -> action("download", "Скачать") { requestDownload(episode) }
             TransferMode.QUEUED, TransferMode.DOWNLOADING ->

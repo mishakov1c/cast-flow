@@ -115,6 +115,8 @@ class DownloadedSequenceTest {
                     assertTrue(views(root).first { it.contentDescription == "Изменить порядок загрузок" }.performClick())
                     assertTrue(views(root).none { it.contentDescription?.startsWith("Удалить скачанное: ") == true })
                     val reorder = views(root).first { it.contentDescription == "Порядок загрузки: " + b.title }
+                    assertFalse(views(root).any { it.contentDescription?.startsWith("Воспроизвести: ") == true })
+                    assertFalse((reorder.parent as View).isClickable)
                     assertTrue(reorder.performClick())
                 }
                 waitFor("Accessible download movement was not available") { clickMenuLabel("Выше") }
@@ -128,8 +130,14 @@ class DownloadedSequenceTest {
                     val display = views(root).filterIsInstance<TextView>()
                         .map { it.text.toString() }.filter { title -> items.any { it.title == title } }.toList()
                     assertEquals(listOf(b.title, a.title, c.title), display.take(3))
+                    val selected = app.player.episode
+                    val trash = views(root).first { it.contentDescription == "Удалить скачанное: " + b.title }
+                    assertTrue((trash.parent as View).performClick())
+                    assertTrue(b.same(app.preview) && app.player.episode === selected && !app.player.playing)
                     val play = views(root).first { it.contentDescription == "Воспроизвести: " + b.title }
                     assertTrue(play.performClick())
+                    app.goBack()
+                    assertTrue(app.offlineShelf && app.preview == null)
                 }
                 waitFor("The selected downloaded file did not play") {
                     state { b.same(it.player.episode) && it.player.playing && it.player.position > 250 }

@@ -71,8 +71,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         return Anchor(y, limit, hit?.key, if (hit == null) 0 else y - rowY(hit.value))
     }
     private var deferredAnchor: Anchor? = null
+    private var savedPreviewY = 0
     fun saveUiState(out: Bundle) {
-        if (app.expanded) {
+        if (app.preview != null) {
+            // A full player can sit above a different episode's preview.
+            history.elementAtOrNull(if (app.expanded) 1 else 0)?.let { shelfPositions[routeKey()] = it }
+            out.putInt("compact-preview-y", (if (app.expanded) history.peekFirst()?.y else scroll?.scrollY) ?: 0)
+        } else if (app.expanded) {
             history.peekFirst()?.let { shelfPositions[routeKey()] = it }
         } else if (!app.adding && !app.settingsOpen) shelfPositions[routeKey()] = anchor()
         out.putBundle("compact-positions", Bundle().apply {
@@ -86,6 +91,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         out.putStringArrayList("compact-episode-sort", ArrayList(episodeAscending.take(50)))
     }
     fun readUiState(from: Bundle?) {
+        savedPreviewY = from?.getInt("compact-preview-y") ?: 0
         from?.getBundle("compact-positions")?.let { saved ->
             saved.keySet().forEach { k -> saved.getBundle(k)?.let {
                 shelfPositions[k] = Anchor(it.getInt("y"), it.getInt("limit", PAGE), it.getString("row"), it.getInt("offset"))
@@ -104,9 +110,10 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         if (app.channel == null && !app.expanded && !app.adding) shelfPositions[routeKey()] = anchor()
     }
 
-    fun restorePlayer() {
-        shelfPositions[routeKey()]?.let { history.push(it) }
-        show(0)
+    fun restoreDetails() {
+        history.push(shelfPositions[routeKey()] ?: Anchor(0, PAGE, null, 0))
+        if (app.expanded && app.preview != null) history.push(Anchor(savedPreviewY, PAGE, null, 0))
+        show(if (app.expanded) 0 else savedPreviewY)
     }
 
     fun restoreShelf() {
@@ -257,6 +264,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         val controls = PlayerPanel(app, d)
         panel = controls
         val current = app.channel?.let { app.library.shows[it] }
+        val preview = app.preview
         shownEpisode = app.player.episode
         val expanded = app.expanded && shownEpisode != null
         playerDownload = null
@@ -279,6 +287,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                     app.episodeActions(episode)
                 }, 48, 48)
             }
+            preview != null -> header("Выпуск", "back")
             app.settingsOpen -> header("Настройки", "back")
             current != null -> header(null, "back", current)
             else -> header(when {
@@ -308,6 +317,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             body.setPadding(d.dp(12), d.dp(5), d.dp(12), d.dp(12))
             target.addView(body, FrameLayout.LayoutParams(ALL, AUTO))
             when {
+                preview != null -> episodeDetails(preview)
                 app.settingsOpen -> settings()
                 current != null -> {
                     details(current)
@@ -344,7 +354,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
             if (!app.adding && !app.settingsOpen) {
                 controls.small(shell)
-                navigation()
+                if (preview == null) navigation()
             }
         }
         bindPlayer(true)
@@ -702,6 +712,49 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         message = note()
     }
 
+    private fun episodeDetails(episode: Podcast.Episode) {
+        val config = app.resources.configuration
+        val edge = when {
+            config.fontScale > 1.4f || config.screenHeightDp < 640 -> 104
+            config.screenWidthDp < 360 -> 136
+            else -> 172
+        }
+        d.pad(body, 18, 8)
+        val art = d.add(body, app.episodeArtwork(episode, shown = true), edge, edge)
+        art.cornerRadiusPx = d.dp(16).toFloat()
+        (art.layoutParams as LinearLayout.LayoutParams).gravity = Gravity.CENTER_HORIZONTAL
+        d.gap(body, 16)
+        d.line(body, d.label(episode.show, 14, d.accent, true)).gravity = Gravity.CENTER
+        d.gap(body, 6)
+        val title = d.line(body, d.label(episode.title, 21, d.text, true))
+        title.gravity = Gravity.CENTER
+        if (Build.VERSION.SDK_INT >= 28) title.isAccessibilityHeading = true
+        val metadata = listOfNotNull(
+            episode.published.takeIf { it > 0 }?.let {
+                DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.forLanguageTag("ru"))
+                    .format(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()))
+            },
+            episode.seconds.takeIf { it > 0 }?.let { PlayerPanel.clock(it * 1000) }
+        )
+        if (metadata.isNotEmpty()) {
+            d.gap(body, 8)
+            d.line(body, d.label(metadata.joinToString("  ·  "), 14, d.muted)).gravity = Gravity.CENTER
+        }
+        d.gap(body, 18)
+        val actions = d.line(body, d.box(true))
+        buttons[episode] = d.add(actions, d.cta("Слушать") { app.play(episode, app.offlineShelf) }, 0, AUTO, 1f)
+        d.gap(actions, 12)
+        d.add(actions, d.action("share", EpisodeShare.LABEL, d.accent, d.tint) {
+            app.shareEpisode(episode)
+        }, 52, 52)
+        d.gap(body, 22)
+        d.line(body, d.label("Описание выпуска", 17, d.text, true))
+        d.gap(body, 8)
+        d.line(body, d.label(episode.description.ifBlank { "Автор не добавил описание к выпуску." }, 16, d.text))
+            .setTextIsSelectable(true)
+        d.gap(body, 12)
+    }
+
     private fun opmlEntry() {
         val entry = d.line(body, d.label("Импорт и экспорт OPML", 15, d.accent, true))
         entry.gravity = Gravity.CENTER_VERTICAL
@@ -816,8 +869,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val row = d.line(body, d.box(true))
             anchors[episodeKey(ep)] = row
             if (!downloaded || !arrangingDownloads) {
-                d.tap(row, Color.TRANSPARENT, 8, null) { app.play(ep, downloaded) }
-                if (downloaded) buttons[ep] = row
+                d.tap(row, Color.TRANSPARENT, 8, null) { app.openEpisode(ep) }
             }
             val inset = d.dp(if (showPodcast) 5 else 12)
             val feed = showPodcast && !downloaded
@@ -826,7 +878,16 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val compactArt = downloaded || app.resources.configuration.screenWidthDp < 360
             val edge = if (compactArt) 36 else 42
             if (showPodcast || (ep.artwork.isNotBlank() && ep.artwork != showArt)) {
-                d.add(row, rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, !downloaded), edge, edge)
+                val cover = rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, !downloaded)
+                if (downloaded && !arrangingDownloads) {
+                    val tile = d.add(row, FrameLayout(app), 48, 48)
+                    cover.cornerRadiusPx = d.dp(10).toFloat()
+                    tile.addView(cover, FrameLayout.LayoutParams(ALL, ALL))
+                    val play = d.symbol("play", Color.WHITE)
+                    d.tap(play, 0x80000000.toInt(), 10, "Воспроизвести: " + ep.title) { app.play(ep, true) }
+                    tile.addView(play, FrameLayout.LayoutParams(ALL, ALL))
+                    buttons[ep] = play
+                } else d.add(row, cover, edge, edge)
                 d.gap(row, 7)
             }
             val labels = d.add(row, d.box(false), 0, AUTO, 1f)
@@ -943,7 +1004,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun bindDownload(key: String, structural: Boolean) {
-        if (structural && app.offlineShelf && !app.expanded && !app.adding && app.channel == null) {
+        if (structural && app.offlineShelf && app.preview == null && !app.expanded && !app.adding && app.channel == null) {
             show(scroll?.scrollY ?: 0)
         } else if (key.isEmpty()) {
             transfers.values.forEach { (episode, label) -> renderTransfer(episode, label) }
@@ -1004,7 +1065,12 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val description = name + ": " + episode.title
             if (button is Design.Symbol) {
                 button.set(if (selected) PlayerPanel.glyph(app.player, app.playbackPending) else "play", description)
-            } else {
+            } else if (button is Button) {
+                button.text = when (name) {
+                    "Воспроизвести" -> "Слушать"
+                    "Отменить загрузку" -> "Отменить"
+                    else -> name
+                }
                 button.contentDescription = description
             }
         }
