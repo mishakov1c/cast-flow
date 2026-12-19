@@ -484,7 +484,71 @@ class CastflowScreenshotsTest {
             app.section(true)
             assertEquals(1, descendants(root).count { it.contentDescription == "Скачано" })
             assertEquals(1, descendants(root).count { it.contentDescription == "Доступно для скачивания" })
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            assertFeedMarker(root, first.title, "23:57", "Скачано")
+            assertFeedMarker(root, second.title, "33:00", "Доступно для скачивания")
+            saveImage(root, "feed-status-both.png")
         }
+    }
+
+    private fun assertFeedMarker(root: View, title: String, text: String, status: String) {
+        val menu = descendants(root).single { it.contentDescription == "Действия выпуска: $title" }
+        val row = menu.parent as ViewGroup
+        val play = descendants(row).single {
+            it !== menu && it.isClickable && it.contentDescription?.endsWith(": $title") == true
+        }
+        val marker = descendants(row).single { it.contentDescription == status }
+        val duration = requireNotNull(label(row, text))
+        val d = Design(root.context)
+        fun bounds(view: View) = Rect(0, 0, view.width, view.height).apply {
+            row.offsetDescendantRectToMyCoords(view, this)
+        }
+        val time = bounds(duration)
+        val icon = bounds(marker)
+        assertTrue(row.isClickable && play.isClickable && menu.isClickable && !marker.isClickable)
+        assertTrue(play.width >= d.dp(48) && menu.width >= d.dp(48))
+        assertEquals(1, duration.lineCount)
+        assertEquals(0, requireNotNull(duration.layout).getEllipsisCount(0))
+        assertEquals(d.dp(6), icon.left - time.right)
+        assertTrue(kotlin.math.abs(icon.centerY() - time.centerY()) <= 1)
+        assertTrue(icon.width() == d.dp(18) && icon.height() == d.dp(18))
+        assertTrue(icon.right <= play.left && icon.bottom <= row.height - d.dp(10))
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-night-mdpi")
+    fun largeFeedTextWrapsTheDurationTogetherWithItsStatus() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        try {
+            val source = "https://example.invalid/stories.xml"
+            val show = "Город в наушниках"
+            val date = java.time.LocalDate.of(2024, 9, 28)
+            val published = date.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val longEpisode = Podcast.Episode(source, show, "Длинный выпуск", "$source/1.mp3", 9498, published)
+            val noDate = Podcast.Episode(source, show, "Без даты", "$source/2.mp3", 604, 0)
+            val noLength = Podcast.Episode(source, show, "Без длительности", "$source/3.mp3", 0, published)
+            Library(RuntimeEnvironment.getApplication()).use {
+                it.save(Podcast(source, show, listOf(longEpisode, noDate, noLength)), false)
+            }
+            Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+                val app = controller.get()
+                ready(app)
+                app.section(true)
+                shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
+                val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                val status = "Доступно для скачивания"
+                assertFeedMarker(root, longEpisode.title, "2:38:18", status)
+                assertFeedMarker(root, noDate.title, "10:04", status)
+                val day = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.forLanguageTag("ru")).format(date)
+                assertFeedMarker(root, noLength.title, day, status)
+                val duration = requireNotNull(label(root, "2:38:18"))
+                val row = descendants(root).single { it.contentDescription == "Воспроизвести: " + longEpisode.title }.parent as View
+                val stamp = requireNotNull(label(row, day))
+                fun top(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }[1]
+                assertTrue(top(stamp) + stamp.height <= top(duration))
+                saveImage(root, "feed-status-large.png")
+            }
+        } finally { RuntimeEnvironment.setFontScale(1f) }
     }
 
     @Test

@@ -771,6 +771,40 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         else DateTimeFormatter.ofPattern("d MMM yyyy", Locale.forLanguageTag("ru")).format(it)
     } ?: "Дата не указана"
 
+    // In the feed, wrap the duration and its status together below the date when space is tight.
+    private fun feedMetadata(day: String, duration: String, marker: Design.Symbol): LinearLayout {
+        val tail = d.box(true)
+        val text = duration.ifEmpty { day }
+        if (text.isNotEmpty()) d.add(tail, d.label(text, 13, d.muted), AUTO, AUTO, 1f)
+        d.add(tail, marker, 18, 18)
+        if (text.isNotEmpty()) (marker.layoutParams as LinearLayout.LayoutParams).marginStart = d.dp(6)
+        if (day.isEmpty() || duration.isEmpty()) return tail
+
+        val stamp = d.label(day, 13, d.muted)
+        val dot = d.label("  ·  ", 13, d.muted)
+        dot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        return object : LinearLayout(app) {
+            init {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                d.add(this, stamp, AUTO, AUTO)
+                d.add(this, dot, AUTO, AUTO)
+                d.add(this, tail, AUTO, AUTO)
+            }
+
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val free = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                stamp.measure(free, free)
+                dot.measure(free, free)
+                tail.measure(free, free)
+                val wrap = View.MeasureSpec.getMode(widthMeasureSpec) != View.MeasureSpec.UNSPECIFIED &&
+                    stamp.measuredWidth + dot.measuredWidth + tail.measuredWidth > View.MeasureSpec.getSize(widthMeasureSpec)
+                orientation = if (wrap) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+                dot.visibility = if (wrap) View.GONE else View.VISIBLE
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }
+    }
+
     private fun episodes(items: List<Podcast.Episode>, showPodcast: Boolean, downloaded: Boolean = false) {
         val movable = if (downloaded && arrangingDownloads) app.audio.readyDownloads(items).mapTo(hashSetOf(), ::episodeKey) else emptySet()
         val end = minOf(limit, items.size)
@@ -786,7 +820,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 if (downloaded) buttons[ep] = row
             }
             val inset = d.dp(if (showPodcast) 5 else 12)
-            row.setPadding(d.dp(4), inset, 0, inset)
+            val feed = showPodcast && !downloaded
+            row.setPadding(d.dp(4), inset, 0, if (feed) d.dp(10) else inset)
             val showArt = app.library.shows[ep.source]?.artwork.orEmpty()
             val compactArt = downloaded || app.resources.configuration.screenWidthDp < 360
             val edge = if (compactArt) 36 else 42
@@ -806,7 +841,10 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val length = if (ep.seconds <= 0) "" else PlayerPanel.clock(ep.seconds * 1000)
             val meta = listOf(day, length).filter { it.isNotEmpty() }.joinToString("   ·   ")
             val marker = if (!downloaded) d.symbol("available", d.downloadInk) else null
-            if (meta.isNotEmpty() || marker != null) {
+            if (feed && marker != null) {
+                d.gap(labels, 5)
+                d.add(labels, feedMetadata(day, length, marker), AUTO, AUTO)
+            } else if (meta.isNotEmpty() || marker != null) {
                 d.gap(labels, 5)
                 val details = d.line(labels, d.box(true))
                 if (meta.isNotEmpty()) d.add(details, d.label(meta, 13, d.muted), 0, AUTO, 1f)
