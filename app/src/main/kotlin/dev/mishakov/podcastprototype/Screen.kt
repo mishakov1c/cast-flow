@@ -433,6 +433,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         group("Библиотека")
         item("Импорт OPML", app::importOpml)
         item("Экспорт OPML", app::exportOpml)
+        item("Автообновление RSS · " + FeedSchedule.read(app).description()) {
+            app.feedScheduleDialog(d, ::refreshEpisodes)
+        }
         group("Приложение")
         item("Проверить обновления", app::about)
         item("Репозиторий на GitHub", app::openRepository)

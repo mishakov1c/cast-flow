@@ -26,7 +26,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
 
-/** Network work starts only in response to explicit user actions. */
+/** Manual requests stay independent of the optional scheduled RSS refresh. */
 open class MainActivity : Activity(), Playback.Listener {
     private val requests = Executors.newFixedThreadPool(2)
     private val ui = Handler(Looper.getMainLooper())
@@ -47,6 +47,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private val transferChanged: (String, Boolean) -> Unit = { id, structural ->
         if (!disposed && visible && ready) screen.bindDownload(id, structural)
     }
+    private var seenFeedRevision = 0L
     private var disposed = false
     private var visible = false
     private var saving = false
@@ -127,12 +128,15 @@ open class MainActivity : Activity(), Playback.Listener {
         }
         newOnly = getSharedPreferences("episodes", MODE_PRIVATE).getBoolean("new-only", false)
         screen.loading()
-        audio.watch(this, ::positionWriteFailed, ::listenedChanged)
+        audio.feedGeneration++
+        audio.watch(this, ::positionWriteFailed, ::listenedChanged) { !ready || visible || fetching || saving }
         disk.execute {
             try {
                 val current = store.load()
+                val revision = audio.feedRevision
                 downloads.prune(current.feed)
                 post {
+                    seenFeedRevision = revision
                     ready = true
                     replaceLibrary(current)
                     // Restore selection without refreshing a feed or starting playback.
@@ -164,12 +168,30 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
+        audio.feedGeneration++
+        if (ready) reloadBackgroundChanges()
         artwork.visible = true
         screen.rowArtworkVisible(true)
         downloads.addListener(transferChanged)
         if (ready) {
             screen.bindDownload("", true)
             screen.bindPlayer(true)
+        }
+    }
+
+    private fun reloadBackgroundChanges() {
+        val seen = seenFeedRevision
+        disk.execute {
+            val revision = audio.feedRevision
+            if (revision == seen) return@execute
+            val current = try { store.load() } catch (_: RuntimeException) { return@execute }
+            post {
+                if (visible && !saving && !fetching && !adding && seenFeedRevision < revision) {
+                    seenFeedRevision = revision
+                    replaceLibrary(current)
+                    screen.refreshEpisodes()
+                }
+            }
         }
     }
 
