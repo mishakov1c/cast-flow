@@ -3,38 +3,37 @@ package dev.mishakov.podcastprototype
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.Intent
-import android.net.Uri
 import android.view.View
 import android.widget.TextView
-import android.widget.Toast
+import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
 import java.util.concurrent.RejectedExecutionException
 
-/** The About dialog is the only caller. It owns and cancels a single explicit check. */
 internal class UpdateDialog(
     private val activity: Activity,
     private val version: String,
     private val executor: ExecutorService,
     private val check: (String) -> UpdateCheck.Result,
-    licenses: () -> Unit,
+    private val download: (UpdateCheck.Apk, (Int) -> Unit) -> File,
     closed: (UpdateDialog) -> Unit,
 ) {
     private var job: Future<*>? = null
-    private val installed = activity.getString(R.string.app_name) + " " + version
+    private var generation = 0
+    private var external = 0
+    private var ready: Pair<UpdateCheck.Apk, File>? = null
+    private val heading = "Castflow $version"
     private val dialog = AlertDialog.Builder(activity)
-        .setTitle("О приложении")
-        .setMessage("$installed\n\nПроверка обращается только к публичным релизам Castflow на GitHub.")
-        .setPositiveButton("Проверить обновления", null)
+        .setTitle("Обновление Castflow")
+        .setMessage(heading)
+        .setPositiveButton("Повторить", null)
         .setNegativeButton("Закрыть", null)
-        .setNeutralButton("Лицензии") { _, _ -> licenses() }
         .create()
+    private val button get() = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
 
     init {
         dialog.setOnDismissListener {
-            job?.cancel(true)
-            job = null
+            cancel()
             closed(this)
         }
     }
@@ -42,79 +41,144 @@ internal class UpdateDialog(
     fun show() {
         dialog.show()
         dialog.findViewById<TextView>(android.R.id.message)?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { startCheck() }
+        startCheck()
+    }
+
+    fun onStop() {
+        if (external == 0) close()
+    }
+
+    private fun cancel() {
+        generation++
+        job?.cancel(true)
+        job = null
     }
 
     fun close() {
-        job?.cancel(true)
-        job = null
+        cancel()
         dialog.dismiss()
     }
 
-    private fun startCheck() {
-        if (!dialog.isShowing || job != null || activity.isFinishing || activity.isDestroyed) return
-        val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        button.isEnabled = false
-        dialog.setMessage("$installed\n\nПроверяю обновления…")
+    private fun status(message: String, label: String? = null, action: () -> Unit = {}) {
+        dialog.setMessage("$heading\n\n$message")
+        button.visibility = if (label == null) View.GONE else View.VISIBLE
+        button.isEnabled = label != null
+        button.text = label
+        button.setOnClickListener { if (job == null && external == 0) action() }
+    }
+
+    private fun current(ticket: Int) = generation == ticket && dialog.isShowing &&
+        !activity.isFinishing && !activity.isDestroyed
+
+    private fun <T> runTask(work: () -> T, failed: (Exception) -> Unit, success: (T) -> Unit) {
+        val ticket = ++generation
         try {
             job = executor.submit {
-                val outcome = check(version)
-                activity.runOnUiThread {
-                    if (dialog.isShowing && !activity.isFinishing && !activity.isDestroyed) {
-                        job = null
-                        render(outcome)
+                try {
+                    val result = work()
+                    activity.runOnUiThread {
+                        if (current(ticket)) {
+                            job = null
+                            success(result)
+                        }
+                    }
+                } catch (e: Exception) {
+                    activity.runOnUiThread {
+                        if (current(ticket)) {
+                            job = null
+                            failed(e)
+                        }
                     }
                 }
             }
-        } catch (_: RejectedExecutionException) {
-            render(UpdateCheck.Result.Error(UpdateCheck.Reason.NETWORK))
+        } catch (e: RejectedExecutionException) { failed(e) }
+    }
+
+    private fun startCheck() {
+        status("Проверяю обновления…")
+        runTask({ check(version) }, { retry("Не удалось проверить обновления.") }) { result ->
+            when (result) {
+                is UpdateCheck.Result.Available -> {
+                    val apk = result.apk
+                    if (apk == null) retry("Доступно обновление ${result.version}, но нет проверяемого APK.")
+                    else status("Доступно обновление ${result.version}. Размер ${(apk.size + 1023) / 1024} КБ.",
+                        "Скачать APK") { startDownload(apk) }
+                }
+                is UpdateCheck.Result.Current -> status(if (result.installedAhead)
+                    "Установленная версия новее опубликованной (${result.published})."
+                    else "Установлена последняя версия для этого канала.")
+                UpdateCheck.Result.NoRelease -> status("Для этого канала пока нет опубликованных версий.")
+                is UpdateCheck.Result.Error -> retry(when (result.reason) {
+                    UpdateCheck.Reason.NETWORK -> "Нет связи с GitHub. Проверьте интернет."
+                    UpdateCheck.Reason.TIMEOUT -> "GitHub не ответил вовремя."
+                    UpdateCheck.Reason.RATE_LIMIT -> "GitHub ограничил число запросов. Попробуйте позже."
+                    UpdateCheck.Reason.HTTP -> "Сейчас не удалось получить список релизов GitHub."
+                    UpdateCheck.Reason.RESPONSE -> "Не удалось прочитать полный список релизов GitHub."
+                    UpdateCheck.Reason.UNSUPPORTED_VERSION -> "Не удалось распознать установленную версию."
+                })
+            }
         }
     }
 
-    private fun render(result: UpdateCheck.Result) {
-        val message = when (result) {
-            is UpdateCheck.Result.Available -> if (result.apkUrl != null)
-                "Доступно обновление ${result.version}. APK откроется в браузере. Установку запускаете вы."
-            else "Доступно обновление ${result.version}, но у релиза пока нет установочного APK."
-            is UpdateCheck.Result.Current -> if (result.installedAhead)
-                "Установленная версия новее опубликованной (${result.published})."
-            else "Установлена последняя версия для этого канала."
-            UpdateCheck.Result.NoRelease -> "В GitHub пока нет опубликованных версий для этого канала."
-            is UpdateCheck.Result.Error -> when (result.reason) {
-                UpdateCheck.Reason.NETWORK -> "Нет связи с GitHub. Проверьте интернет и попробуйте снова."
-                UpdateCheck.Reason.TIMEOUT -> "GitHub не ответил вовремя. Попробуйте снова."
-                UpdateCheck.Reason.RATE_LIMIT -> "GitHub ограничил число запросов. Попробуйте позже."
-                UpdateCheck.Reason.HTTP -> "Сейчас не удалось получить список релизов GitHub."
-                UpdateCheck.Reason.RESPONSE -> "Не удалось прочитать полный список релизов GitHub."
-                UpdateCheck.Reason.UNSUPPORTED_VERSION -> "Не удалось распознать установленную версию."
-            }
-        }
-        dialog.setMessage("$installed\n\n$message")
-        val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        button.isEnabled = true
-        when (result) {
-            is UpdateCheck.Result.Available -> {
-                button.text = if (result.apkUrl != null) "Скачать APK" else "Открыть релиз"
-                button.setOnClickListener { open(result.apkUrl ?: result.releaseUrl) }
-            }
-            else -> {
-                if (result is UpdateCheck.Result.Error && result.reason == UpdateCheck.Reason.UNSUPPORTED_VERSION) {
-                    button.text = "Открыть релизы"
-                    button.setOnClickListener { open(UpdateCheck.RELEASES) }
-                } else {
-                    button.text = if (result is UpdateCheck.Result.Error) "Повторить" else "Проверить снова"
-                    button.setOnClickListener { startCheck() }
+    private fun retry(message: String) = status(message, "Повторить") { startCheck() }
+
+    private fun startDownload(apk: UpdateCheck.Apk) {
+        val negative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
+        negative.text = "Отмена"
+        status("Загрузка ${apk.version} · 0%")
+        val ticket = generation + 1
+        runTask({
+            download(apk) { percent ->
+                activity.runOnUiThread {
+                    if (current(ticket) && job != null) status(if (percent == 100) "Проверяю APK…"
+                        else "Загрузка ${apk.version} · $percent%")
                 }
             }
+        }, { error ->
+            negative.text = "Закрыть"
+            if (error is IllegalArgumentException) retry("APK не прошёл проверку. Установка заблокирована.")
+            else status("Не удалось скачать APK. Проверьте сеть и свободное место.", "Повторить") { startDownload(apk) }
+        }) { file ->
+            negative.text = "Закрыть"
+            ready = apk to file
+            prompt()
         }
     }
 
-    private fun open(url: String) {
-        try {
-            activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
-            close()
-        } catch (_: RuntimeException) {
-            Toast.makeText(activity, "Не удалось открыть GitHub в браузере.", Toast.LENGTH_SHORT).show()
+    private fun prompt(note: String = "") {
+        val (apk, file) = ready ?: return
+        val message = note + "Версия ${apk.version} проверена."
+        if (!ApkUpdate.allowed(activity)) {
+            status("$message Разрешите установку из Castflow в настройках Android.", "Настройки") {
+                launch(ApkUpdate.permission(activity), ApkUpdate.SETTINGS)
+            }
+        } else status("$message Подтвердите установку в Android.", "Установить") {
+            status("Проверяю APK перед установкой…")
+            runTask({ ApkUpdate.installer(activity, file, apk) },
+                { retry("Не удалось проверить APK или открыть установщик Android.") }) {
+                launch(it, ApkUpdate.INSTALL)
+            }
         }
+    }
+
+    private fun launch(intent: android.content.Intent, code: Int) {
+        external = code
+        try {
+            activity.startActivityForResult(intent, code)
+        } catch (_: RuntimeException) {
+            external = 0
+            retry("Android не смог открыть системное окно.")
+        }
+    }
+
+    fun returned(code: Int, result: Int) {
+        if (code != external || external == 0) return
+        external = 0
+        if (code == ApkUpdate.INSTALL && result == Activity.RESULT_OK) close()
+        else prompt(when {
+            code == ApkUpdate.INSTALL -> "Установка отменена или не завершена. "
+            !ApkUpdate.allowed(activity) -> "Разрешение не выдано. "
+            else -> ""
+        })
     }
 }

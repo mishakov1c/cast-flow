@@ -53,7 +53,7 @@ internal fun releaseJson(
 ): JSONObject = JSONObject().put("tag_name", "v$version").put("draft", draft)
     .put("prerelease", prerelease).put("html_url", "https://example.invalid/untrusted")
     .put("assets", JSONArray().put(JSONObject().put("name", name).put("browser_download_url", url)
-        .put("state", state).put("size", size)))
+        .put("state", state).put("size", size).put("digest", "sha256:" + "a".repeat(64))))
 
 internal fun releaseList(vararg releases: JSONObject): String =
     JSONArray().apply { releases.forEach { put(it) } }.toString()
@@ -111,7 +111,8 @@ class UpdateCheckTest {
         }
         assertEquals(2, requests.size)
         assertEquals(UpdateCheck.Result.Available("0.2.0-beta.10", "$CAST_TEST_RELEASES/tag/v0.2.0-beta.10",
-            "$CAST_TEST_RELEASES/download/v0.2.0-beta.10/Castflow-0.2.0-beta.10.apk"), result)
+            UpdateCheck.Apk("0.2.0-beta.10", "v0.2.0-beta.10",
+                "$CAST_TEST_RELEASES/download/v0.2.0-beta.10/Castflow-0.2.0-beta.10.apk", 100, "a".repeat(64))), result)
         requests.forEach {
             assertTrue(it.closed)
             assertFalse(it.instanceFollowRedirects)
@@ -150,6 +151,8 @@ class UpdateCheckTest {
             releaseJson(version, url = "$correct?source=untrusted"),
             releaseJson(version, name = "Castflow-$version-debug.apk"),
             releaseJson(version, name = "Castflow-$version.zip"),
+            releaseJson(version).apply { getJSONArray("assets").getJSONObject(0).remove("digest") },
+            releaseJson(version).apply { getJSONArray("assets").getJSONObject(0).put("digest", "sha256:123") },
             releaseJson(version, size = 0),
             releaseJson(version, state = "new"),
         )) {
@@ -160,7 +163,7 @@ class UpdateCheckTest {
         val original = fake("0.1.9", legacy)
         assertEquals(UpdateCheck.Result.NoRelease, original)
         val prior = fake("0.1.9-beta.1", legacy) as UpdateCheck.Result.Available
-        assertEquals("$CAST_TEST_RELEASES/download/v0.2.0-beta.1/AwesomeCast-0.2.0-beta.1.apk", prior.apkUrl)
+        assertEquals("$CAST_TEST_RELEASES/download/v0.2.0-beta.1/AwesomeCast-0.2.0-beta.1.apk", prior.apk?.url)
     }
 
     @Test fun offlineTimeoutQuotaAndOtherHttpErrorsAreDistinct() {

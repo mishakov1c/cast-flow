@@ -15,6 +15,7 @@ previous3="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.3.apk"
 previous4="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.4.apk"
 previous5="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.5.apk"
 previous6="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.6.apk"
+previous7="$RUNNER_TEMP/accepted-beta/Castflow-0.2.0-beta.7.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -44,6 +45,8 @@ test "$(wc -c < "$previous4")" -eq 804697
 verify_historical "$previous5" '0.2.0-beta.5' 7 'ba44881bd762d8d8f18e173b9719c456be2fc2db8a6d5de007225a5fa3d13606'
 test "$(wc -c < "$previous5")" -eq 804697
 verify_historical "$previous6" '0.2.0-beta.6' 8 '702911556a12bfdf4ab7de3c2e56c1f836db11a856eab0ff795ff68dc1528d00'
+
+verify_historical "$previous7" '0.2.0-beta.7' 9 '3bf5ba35a8bbf6d76fe68bff29ac369de6ab90753c70df68a903fe98a4af7c6a'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -162,11 +165,12 @@ sign_fixture "$previous3" "$proof/prior3-fixture.apk"
 sign_fixture "$previous4" "$proof/prior4-fixture.apk"
 sign_fixture "$previous5" "$proof/prior5-fixture.apk"
 sign_fixture "$previous6" "$proof/prior6-fixture.apk"
+sign_fixture "$previous7" "$proof/prior7-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
 
 # Android must reject a wrong-signer update over each untouched production APK.
-for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6"; do
+for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7"; do
     adb install --no-incremental "$published"
     incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
@@ -180,10 +184,10 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Seed all six exact historical APKs in separate clean emulator profiles. The
+# Seed all seven exact historical APKs in separate clean emulator profiles. The
 # shared test signature simulates the owner keeping the same production signer;
 # package names, APK payloads, version codes and the in-place update are real.
-for number in 1 2 3 4 5 6; do
+for number in 1 2 3 4 5 6 7; do
     historical="0.2.0-beta.$number"
     adb install --no-incremental "$proof/prior$number-fixture.apk"
     adb install --no-incremental -t "$proof/beta-probe.apk"
@@ -191,10 +195,31 @@ for number in 1 2 3 4 5 6; do
     adb install --no-incremental -r "$proof/current-fixture.apk"
     probe "$beta" 'PublishedBetaUpgradeProbe#updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay' publishedBetaFixture "beta$number-upgraded"
     adb shell pm path "$beta" | grep -F 'package:'
-    echo "PASS same-ID $historical to 0.2.0-beta.7 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    echo "PASS same-ID $historical to 0.2.0-beta.8 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
     adb uninstall "$beta.test" >/dev/null
     adb uninstall "$beta" >/dev/null
 done
+
+# Test-only successor. Installation must come from the candidate's system UI.
+sign_fixture app/build-ci-next/outputs/apk/release/app-release-unsigned.apk "$proof/next-fixture.apk"
+adb push "$proof/next-fixture.apk" /data/local/tmp/castflow-next.apk
+adb install --no-incremental "$proof/current-fixture.apk"
+adb install --no-incremental -t "$proof/beta-probe.apk"
+wake
+timeout 135s adb shell am instrument -w \
+    -e class "dev.mishakov.podcastprototype.PublishedBetaUpgradeProbe#installNextVerifiedFixture" \
+    -e publishedBetaFixture true "$beta.test/androidx.test.runner.AndroidJUnitRunner" \
+    | tee "$proof/installer-diagnostics.txt" || true
+grep -F 'AC010 verified download' "$proof/installer-diagnostics.txt"
+for attempt in {1..20}; do
+    if adb shell dumpsys package "$beta" | grep -F 'versionName=0.2.1-beta.1'; then break; fi
+    sleep 1
+done
+adb shell dumpsys package "$beta" | grep -F 'versionName=0.2.1-beta.1'
+adb shell dumpsys package "$beta" | grep -F 'versionCode=11 '
+echo 'PASS AC010 installed the signed successor through Android system confirmation'
+adb uninstall "$beta.test" >/dev/null
+adb uninstall "$beta" >/dev/null
 
 # The other package, its storage and the synthetic legacy profile still exist independently.
 adb shell pm path "$package" | grep -F 'package:'

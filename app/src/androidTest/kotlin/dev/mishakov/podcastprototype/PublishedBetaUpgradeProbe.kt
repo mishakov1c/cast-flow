@@ -53,6 +53,88 @@ class PublishedBetaUpgradeProbe {
 
     private fun digest(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
 
+    @Test fun installNextVerifiedFixture() {
+        enabled()
+        check(version() == "0.2.0-beta.8")
+        val automation = instrumentation.uiAutomation
+        val bytes = ParcelFileDescriptor.AutoCloseInputStream(
+            automation.executeShellCommand("cat /data/local/tmp/castflow-next.apk")
+        ).use { it.readBytes() }
+        check(bytes.size > 500000)
+        val hash = digest(bytes).joinToString("") { "%02x".format(it) }
+        val next = "0.2.1-beta.1"
+        val url = "${UpdateCheck.RELEASES}/download/v$next/Castflow-$next.apk"
+        val apk = UpdateCheck.Apk(next, "v$next", url, bytes.size.toLong(), hash)
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        scenario.onActivity { activity ->
+            val dialog = UpdateDialog(activity, activity.currentVersion(), pool, {
+                UpdateCheck.Result.Available(next, "${UpdateCheck.RELEASES}/tag/v$next", apk)
+            }, { release, progress ->
+                ApkUpdate.download(context, release, progress) {
+                    object : HttpURLConnection(it) {
+                        override fun getResponseCode() = 200
+                        override fun getContentLengthLong() = bytes.size.toLong()
+                        override fun getInputStream() = ByteArrayInputStream(bytes)
+                        override fun connect() = Unit
+                        override fun disconnect() = Unit
+                        override fun usingProxy() = false
+                    }
+                }
+            }, {})
+            MainActivity::class.java.getDeclaredField("updateDialog").apply {
+                isAccessible = true
+                set(activity, dialog)
+            }
+            dialog.show()
+        }
+        fun find(node: android.view.accessibility.AccessibilityNodeInfo,
+                 text: String): android.view.accessibility.AccessibilityNodeInfo? {
+            if (node.isVisibleToUser && node.isEnabled &&
+                (if (text == "switch") node.isCheckable && !node.isChecked
+                 else node.text?.toString()?.equals(text, ignoreCase = true) == true)) return node
+            for (index in 0 until node.childCount) {
+                val child = node.getChild(index) ?: continue
+                find(child, text)?.let { return it }
+            }
+            return null
+        }
+        fun click(owner: String, label: String) {
+            val end = SystemClock.elapsedRealtime() + 15_000
+            while (SystemClock.elapsedRealtime() < end) {
+                SystemClock.sleep(300)
+                val root = automation.rootInActiveWindow ?: continue
+                if (root.packageName?.toString() != owner) continue
+                var target = find(root, label) ?: continue
+                while (!target.isClickable && target.parent != null) target = target.parent ?: break
+                if (target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)) return
+            }
+            error("Missing $label on $owner, active=" + automation.rootInActiveWindow?.packageName)
+        }
+        val pkg = context.packageName
+        check(!ApkUpdate.allowed(context))
+        click(pkg, "Скачать APK")
+        click(pkg, "Настройки")
+        fun back() {
+            SystemClock.sleep(1500)
+            check(automation.rootInActiveWindow?.packageName?.toString() == "com.android.settings")
+            check(automation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+        }
+        back()
+        click(pkg, "Настройки")
+        click("com.android.settings", "switch")
+        back()
+        click(pkg, "Установить")
+        click("com.android.packageinstaller", "Cancel")
+        click(pkg, "Установить")
+        instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream",
+            "\nAC010 verified download, permission refusal and grant, installer cancel, retry\n") })
+        click("com.android.packageinstaller", "Update")
+        // Replacing this package stops this instrumentation. The outer gate checks versionCode.
+        SystemClock.sleep(20000)
+        fail("The installer did not replace the candidate")
+    }
+
     @Test fun prepareOnActualPreviousBeta() {
         enabled()
         val expected = requireNotNull(InstrumentationRegistry.getArguments().getString("previousBetaVersion"))
@@ -60,10 +142,12 @@ class PublishedBetaUpgradeProbe {
             "0.2.0-beta.1" -> 2
             "0.2.0-beta.2" -> 3
             "0.2.0-beta.3", "0.2.0-beta.4", "0.2.0-beta.5" -> 4
-            "0.2.0-beta.6" -> 5
+            "0.2.0-beta.6", "0.2.0-beta.7" -> 5
             else -> error("Unexpected historical APK")
         }
         assertEquals(expected, version())
+        check(context.getSharedPreferences("episodes", Context.MODE_PRIVATE).edit()
+            .putBoolean("new-only", true).commit())
         val oldLabel = if (oldSchema == 2) "AwesomeCast Beta" else "Castflow"
         assertEquals(oldLabel, context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
@@ -95,7 +179,8 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay() {
         enabled()
-        assertEquals("0.2.0-beta.7", version())
+        assertEquals("0.2.0-beta.8", version())
+        assertTrue(context.getSharedPreferences("episodes", Context.MODE_PRIVATE).getBoolean("new-only", false))
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
         assertEquals(TransferMode.READY, downloads.view(ep).mode)

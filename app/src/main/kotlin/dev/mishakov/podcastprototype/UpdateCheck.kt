@@ -30,7 +30,7 @@ internal object UpdateCheck {
     )
 
     sealed interface Result {
-        data class Available(val version: String, val releaseUrl: String, val apkUrl: String?) : Result
+        data class Available(val version: String, val releaseUrl: String, val apk: Apk?) : Result
         data class Current(val published: String, val installedAhead: Boolean) : Result
         data object NoRelease : Result
         data class Error(val reason: Reason) : Result
@@ -45,7 +45,23 @@ internal object UpdateCheck {
         override fun toString() = "$major.$minor.$patch" + (beta?.let { "-beta.$it" } ?: "")
     }
 
-    private data class Release(val version: Version, val tag: String, val apk: String?) {
+    data class Apk(val version: String, val tag: String, val url: String, val size: Long, val sha256: String) {
+        init {
+            require(UpdateCheck.version(tag)?.toString() == version)
+            val name = "Castflow-$version.apk"
+            val base = "$RELEASES/download/$tag/"
+            require(url == base + name || version == "0.2.0-beta.1" && url == base + "AwesomeCast-$version.apk")
+            require(size in 1..64L * 1024 * 1024 && Regex("[0-9a-f]{64}").matches(sha256))
+        }
+    }
+
+    fun isUpgrade(installed: String, target: String): Boolean {
+        val current = version(installed) ?: return false
+        val next = version(target) ?: return false
+        return next > current && (current.beta != null || next.beta == null)
+    }
+
+    private data class Release(val version: Version, val tag: String, val apk: Apk?) {
         val url get() = "$RELEASES/tag/$tag"
     }
 
@@ -62,15 +78,21 @@ internal object UpdateCheck {
         val assets = item.optJSONArray("assets")
         val names = if (v.toString() == "0.2.0-beta.1") listOf("AwesomeCast-$v.apk", "Castflow-$v.apk")
             else listOf("Castflow-$v.apk")
-        val apk = names.firstNotNullOfOrNull { name ->
-            val expected = "$RELEASES/download/$tag/$name"
-            val found = (0 until (assets?.length() ?: 0)).any { index ->
-                val asset = assets?.optJSONObject(index)
-                asset != null && asset.opt("name") == name && asset.opt("browser_download_url") == expected &&
-                    asset.opt("state") == "uploaded" && asset.optLong("size", 0) > 0
+        val apk = (0 until (assets?.length() ?: 0)).mapNotNull { index ->
+            val asset = assets?.optJSONObject(index) ?: return@mapNotNull null
+            val name = asset.opt("name") as? String ?: return@mapNotNull null
+            if (name !in names || asset.opt("state") != "uploaded") return@mapNotNull null
+            val size = when (val value = asset.opt("size")) {
+                is Long -> value
+                is Int -> value.toLong()
+                else -> return@mapNotNull null
             }
-            expected.takeIf { found }
-        }
+            val digest = asset.opt("digest") as? String ?: return@mapNotNull null
+            if (!digest.startsWith("sha256:")) return@mapNotNull null
+            try {
+                Apk(v.toString(), tag, asset.optString("browser_download_url"), size, digest.substring(7))
+            } catch (_: IllegalArgumentException) { null }
+        }.singleOrNull()
         return Release(v, tag, apk)
     }
 
@@ -127,7 +149,7 @@ internal object UpdateCheck {
                 if (releases.length() !in 1..PAGE_SIZE) throw InvalidResponse()
                 val trusted = (0 until releases.length()).map {
                     val item = releases.optJSONObject(it) ?: throw InvalidResponse()
-                    release(item, includeBeta = true) ?: throw InvalidResponse()
+                    release(item, includeBeta = true)?.takeIf { it.apk != null } ?: throw InvalidResponse()
                 }
                 val best = trusted.filter { current.beta != null || it.version.beta == null }
                     .maxByOrNull { it.version }

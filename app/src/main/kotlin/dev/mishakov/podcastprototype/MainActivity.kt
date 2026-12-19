@@ -200,12 +200,13 @@ open class MainActivity : Activity(), Playback.Listener {
         artwork.visible = false
         screen.rowArtworkVisible(false)
         downloads.removeListener(transferChanged)
-        updateDialog?.close()
+        updateDialog?.onStop()
         super.onStop()
     }
 
     override fun onDestroy() {
         disposed = true
+        updateDialog?.close()
         playerSheet?.dismiss()
         artwork.close()
         cancel()
@@ -482,7 +483,9 @@ open class MainActivity : Activity(), Playback.Listener {
     @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        opml.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ApkUpdate.SETTINGS || requestCode == ApkUpdate.INSTALL)
+            updateDialog?.returned(requestCode, resultCode)
+        else opml.onActivityResult(requestCode, resultCode, data)
     }
 
     private fun listenedChanged(episode: Podcast.Episode, listened: Boolean) {
@@ -668,11 +671,14 @@ open class MainActivity : Activity(), Playback.Listener {
 
     internal open fun checkForUpdates(version: String) = UpdateCheck.check(version)
 
-    internal fun about() {
+    internal open fun downloadUpdate(apk: UpdateCheck.Apk, progress: (Int) -> Unit) =
+        ApkUpdate.download(applicationContext, apk, progress)
+
+    internal fun updates() {
         if (!visible || fetching || saving || updateDialog != null) return
         @Suppress("DEPRECATION")
         val version = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
-        UpdateDialog(this, version, requests, ::checkForUpdates, ::showLicenses) { closed ->
+        UpdateDialog(this, version, requests, ::checkForUpdates, ::downloadUpdate) { closed ->
             if (updateDialog === closed) updateDialog = null
         }.also {
             updateDialog = it

@@ -2,7 +2,6 @@
 package dev.mishakov.podcastprototype
 
 import android.app.AlertDialog
-import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -77,6 +76,12 @@ class CastflowScreenshotsTest {
 
     class UpdateActivity : MainActivity() {
         val checks = AtomicInteger()
+        val downloadsStarted = AtomicInteger()
+        override fun downloadUpdate(apk: UpdateCheck.Apk, progress: (Int) -> Unit): File {
+            downloadsStarted.incrementAndGet()
+            progress(47)
+            throw java.io.IOException("Synthetic failure")
+        }
         @Volatile internal var response: (URL) -> ReleaseConnection = { error("Unexpected network request") }
 
         internal override fun checkForUpdates(version: String): UpdateCheck.Result {
@@ -106,7 +111,7 @@ class CastflowScreenshotsTest {
         fail("The expected About status did not appear")
     }
 
-    @Test fun userFacingNameAndManualUpdateOnlyOpenTheApkAfterConfirmation() {
+    @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
         val version = "0.2.0-beta.10"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
@@ -118,27 +123,25 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.7"))
+            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.8"))
             val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            assertEquals("Проверить обновления", check.text.toString())
-            assertEquals(0, app.checks.get())
-            assertNull(shadowOf(app).nextStartedActivity)
-            assertTrue(check.performClick())
+            assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
             assertTrue(message(dialog).contains("Доступно обновление $version"))
             assertEquals(1, app.checks.get())
             assertNull(shadowOf(app).nextStartedActivity)
             assertTrue(check.performClick())
-            val opened = requireNotNull(shadowOf(app).nextStartedActivity)
-            assertEquals(Intent.ACTION_VIEW, opened.action)
-            assertTrue(opened.hasCategory(Intent.CATEGORY_BROWSABLE))
-            assertEquals("$CAST_TEST_RELEASES/download/v$version/Castflow-$version.apk", opened.dataString)
+            awaitStatus { check.text.toString() == "Повторить" }
+            assertEquals(1, app.downloadsStarted.get())
+            assertTrue(check.performClick())
+            awaitStatus { app.downloadsStarted.get() == 2 }
+            assertNull(shadowOf(app).nextStartedActivity)
         }
     }
 
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
-    fun quotaIsVisibleAndMissingApkOpensReleaseRatherThanSourceZip() {
+    fun quotaIsVisibleAndMissingApkKeepsTheInstallerBlocked() {
         val version = "0.3.0"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
@@ -146,17 +149,15 @@ class CastflowScreenshotsTest {
             ready(app)
             val dialog = aboutFromToolbar(app)
             val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            assertTrue(button.performClick())
             awaitStatus { message(dialog).contains("ограничил число запросов") }
             assertEquals("Повторить", button.text.toString())
             assertNull(shadowOf(app).nextStartedActivity)
             app.response = { ReleaseConnection(it, releaseList(releaseJson(version, name = "source.zip"))) }
             assertTrue(button.performClick())
-            awaitStatus { button.text.toString() == "Открыть релиз" }
-            assertTrue(message(dialog).contains("нет установочного APK"))
+            awaitStatus { message(dialog).contains("нет проверяемого APK") }
+            assertEquals("Повторить", button.text.toString())
+            assertEquals(0, app.downloadsStarted.get())
             assertNull(shadowOf(app).nextStartedActivity)
-            assertTrue(button.performClick())
-            assertEquals("$CAST_TEST_RELEASES/tag/v$version", shadowOf(app).nextStartedActivity.dataString)
         }
     }
 
@@ -177,17 +178,16 @@ class CastflowScreenshotsTest {
             ready(app)
             val dialog = aboutFromToolbar(app)
             val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            assertTrue(check.performClick())
             assertTrue(entered.await(4, TimeUnit.SECONDS))
             assertFalse(check.isEnabled)
             assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick())
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.2.0-beta.8"))) }
             val reopened = aboutFromToolbar(app)
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("Проверить обновления", reopened.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-            assertEquals(1, app.checks.get())
+            awaitStatus { message(reopened).contains("последняя версия") }
+            assertEquals(2, app.checks.get())
             assertNull(shadowOf(app).nextStartedActivity)
         }
     }

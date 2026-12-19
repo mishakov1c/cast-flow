@@ -437,7 +437,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             app.feedScheduleDialog(d, ::refreshEpisodes)
         }
         group("Приложение")
-        item("Проверить обновления", app::about)
+        item("Проверить обновления", app::updates)
         item("Репозиторий на GitHub", app::openRepository)
         item("Лицензии", app::showLicenses)
         d.gap(body, 18)
