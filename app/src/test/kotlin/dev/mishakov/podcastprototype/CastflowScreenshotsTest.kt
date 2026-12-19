@@ -195,6 +195,15 @@ class CastflowScreenshotsTest {
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
             assertTrue(message(dialog).contains("Доступно обновление $version"))
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val close = dialog.requireViewById<TextView>(android.R.id.button2)
+            val root = requireNotNull(dialog.window).decorView
+            val dp = Design(app)
+            assertTrue(check.height >= dp.dp(48) && close.height >= dp.dp(48))
+            assertEquals(close.top, check.top)
+            assertTrue(check.left - close.right >= dp.dp(12))
+            assertTrue(check.width < root.width / 2)
+            saveImage(root, "update-available.png")
             assertEquals(1, app.checks.get())
             assertNull(shadowOf(app).nextStartedActivity)
             assertTrue(check.performClick())
@@ -225,6 +234,32 @@ class CastflowScreenshotsTest {
             assertEquals("Повторить", button.text.toString())
             assertEquals(0, app.downloadsStarted.get())
             assertNull(shadowOf(app).nextStartedActivity)
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-night-mdpi")
+    fun largeUpdateLabelsStackWithoutColliding() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        try {
+            Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
+                val app = c.get()
+                app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0-beta.2"))) }
+                ready(app)
+                val dialog = aboutFromToolbar(app)
+                val download = dialog.requireViewById<TextView>(android.R.id.button1)
+                val close = dialog.requireViewById<TextView>(android.R.id.button2)
+                awaitStatus { download.text.toString() == "Скачать APK" }
+                shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                assertTrue(download.top - close.bottom >= Design(app).dp(12))
+                assertTrue(download.width <= (download.parent as View).width)
+                assertEquals(0, app.downloadsStarted.get())
+                saveImage(requireNotNull(dialog.window).decorView, "update-large-font.png")
+                assertTrue(close.performClick())
+                assertEquals(0, app.downloadsStarted.get())
+            }
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
         }
     }
 

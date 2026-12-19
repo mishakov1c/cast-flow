@@ -3,9 +3,12 @@ package dev.mishakov.podcastprototype
 
 import android.app.Activity
 import android.app.Dialog
+import android.graphics.Color
+import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.Window
 import android.view.View
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import dev.mishakov.podcastprototype.Design.Companion.AUTO
 import java.io.File
@@ -29,6 +32,8 @@ internal class UpdateDialog(
     private val dialog = Dialog(activity)
     private val symbol = d.symbol("info", d.accent)
     private val messageView = d.label("", 18, d.text, true)
+    private val width = (activity.resources.configuration.screenWidthDp - 40).coerceIn(1, 420)
+    private val actions = d.box(true)
     private val button = d.cta("") {}
     private val negative = d.cta("Закрыть", dialog::dismiss)
 
@@ -49,11 +54,19 @@ internal class UpdateDialog(
         d.gap(labels, 4)
         val channel = if ("-beta." in version) "Бета-канал" else "Стабильный канал"
         d.line(labels, d.label("Castflow $version · $channel", 15, d.muted))
-        d.gap(card, 16)
-        d.line(card, button).id = android.R.id.button1
-        d.line(card, negative).id = android.R.id.button2
+        d.gap(card, 12)
+        d.line(card, actions)
         negative.setTextColor(d.accent)
-        d.tap(negative, d.tint, 26, null, dialog::dismiss)
+        d.tap(negative, Color.TRANSPARENT, 17, null, dialog::dismiss)
+        for (action in listOf(negative, button)) {
+            action.textSize = 14f
+            action.minHeight = d.dp(48)
+            action.minWidth = d.dp(48)
+            action.background = InsetDrawable(action.background, 0, d.dp(5), 0, d.dp(5))
+            d.pad(action, 16, 8)
+        }
+        d.add(actions, negative, AUTO, AUTO).id = android.R.id.button2
+        d.add(actions, button, AUTO, AUTO).id = android.R.id.button1
         dialog.setContentView(ScrollView(activity).apply { addView(card) })
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
@@ -68,7 +81,6 @@ internal class UpdateDialog(
 
     fun show() {
         dialog.show()
-        val width = (activity.resources.configuration.screenWidthDp - 40).coerceIn(1, 420)
         dialog.window?.setLayout(d.dp(width), AUTO)
         startCheck()
     }
@@ -93,6 +105,19 @@ internal class UpdateDialog(
         button.visibility = if (label == null) View.GONE else View.VISIBLE
         button.isEnabled = label != null
         button.text = label
+        actions.gravity = if (label == null) Gravity.CENTER else Gravity.END or Gravity.CENTER_VERTICAL
+        if (label != null) {
+            // Measure the actual labels at the user's font scale before choosing a row or column.
+            val unconstrained = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            negative.measure(unconstrained, unconstrained)
+            button.measure(unconstrained, unconstrained)
+            val gap = d.dp(12)
+            val stack = negative.measuredWidth + button.measuredWidth + gap > d.dp(width) - 2 * d.dp(17)
+            actions.orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            button.layoutParams = LinearLayout.LayoutParams(AUTO, AUTO).apply {
+                if (stack) topMargin = gap else marginStart = gap
+            }
+        }
         button.setOnClickListener { if (job == null && external == 0) action() }
     }
 
