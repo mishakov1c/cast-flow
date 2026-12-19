@@ -191,7 +191,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun channelSwitchPersistsWithoutStartupChecksAndReplacesTheOldOffer() {
-        val beta = "0.4.0-beta.4"
+        val beta = "0.4.0-beta.5"
         fun settings(app: UpdateActivity): Switch {
             ready(app)
             val root = requireNotNull(app.findViewById<View>(android.R.id.content))
@@ -214,7 +214,7 @@ class CastflowScreenshotsTest {
             toggle.performClick()
             val dialog = latest()
             awaitStatus { message(dialog).contains("Доступно обновление $beta") }
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.3 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.4 · Бета-канал"))
             assertEquals(1, app.checks.get())
             assertEquals(0, app.downloadsStarted.get())
             dialog.dismiss()
@@ -252,7 +252,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.3 · Стабильный канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.4.0-beta.4 · Стабильный канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
@@ -349,7 +349,7 @@ class CastflowScreenshotsTest {
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
             app.updatePreferences.includeBeta = true
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("0.4.0-beta.3"))) }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("0.4.0-beta.4"))) }
             val reopened = aboutFromToolbar(app)
             awaitStatus { message(reopened) == "Установлена последняя версия" }
             val window = requireNotNull(reopened.window)
@@ -448,9 +448,9 @@ class CastflowScreenshotsTest {
             val bin = bins.first { it.contentDescription == "Удалить скачанное: " + second.title }
             val row = bin.parent as ViewGroup
             assertTrue(row.isClickable && !row.isLongClickable)
-            val play = descendants(row).single { it.contentDescription == "Воспроизвести: " + second.title }
-            assertEquals(listOf(play, bin), descendants(row).filter { it !== row && it.isClickable }.toList())
-            assertTrue(descendants(play.parent as View).any { it is Design.Artwork })
+            assertEquals(listOf(bin), descendants(row).filter { it !== row && it.isClickable }.toList())
+            assertTrue(descendants(row).single { it is Design.Artwork }.parent === row)
+            assertTrue(descendants(root).none { it.contentDescription?.startsWith("Воспроизвести: ") == true })
             assertTrue(bin.performClick())
             val confirm = ShadowAlertDialog.getLatestAlertDialog()
             assertTrue(confirm.isShowing)
@@ -519,9 +519,7 @@ class CastflowScreenshotsTest {
     private fun assertEpisodeMarker(root: View, title: String, text: String, status: String) {
         val menu = descendants(root).single { it.contentDescription == "Действия выпуска: $title" }
         val row = menu.parent as ViewGroup
-        val play = descendants(row).single {
-            it !== menu && it.isClickable && it.contentDescription?.endsWith(": $title") == true
-        }
+        assertEquals(listOf(menu), descendants(row).filter { it !== row && it.isClickable }.toList())
         val marker = descendants(row).single { it.contentDescription == status }
         val duration = requireNotNull(label(row, text))
         val d = Design(root.context)
@@ -530,14 +528,14 @@ class CastflowScreenshotsTest {
         }
         val time = bounds(duration)
         val icon = bounds(marker)
-        assertTrue(row.isClickable && play.isClickable && menu.isClickable && !marker.isClickable)
-        assertTrue(play.width >= d.dp(48) && menu.width >= d.dp(48))
+        assertTrue(row.isClickable && row.isFocusable && menu.isClickable && !marker.isClickable)
+        assertTrue(row.height >= d.dp(48) && menu.width >= d.dp(48) && menu.height >= d.dp(48))
         assertEquals(1, duration.lineCount)
         assertEquals(0, requireNotNull(duration.layout).getEllipsisCount(0))
         assertEquals(d.dp(6), icon.left - time.right)
         assertTrue(kotlin.math.abs(icon.centerY() - time.centerY()) <= 1)
         assertTrue(icon.width() == d.dp(18) && icon.height() == d.dp(18))
-        assertTrue(icon.right <= play.left && icon.bottom <= row.height - d.dp(10))
+        assertTrue(icon.right <= menu.left && icon.bottom <= row.height - d.dp(10))
     }
 
     @Test
@@ -567,7 +565,7 @@ class CastflowScreenshotsTest {
                 val day = java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.forLanguageTag("ru")).format(date)
                 assertEpisodeMarker(root, noLength.title, day, status)
                 val duration = requireNotNull(label(root, "2:38:18"))
-                val row = descendants(root).single { it.contentDescription == "Воспроизвести: " + longEpisode.title }.parent as View
+                val row = descendants(root).single { it.contentDescription == "Действия выпуска: " + longEpisode.title }.parent as View
                 val stamp = requireNotNull(label(row, day))
                 fun top(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }[1]
                 assertTrue(top(stamp) + stamp.height <= top(duration))
@@ -585,7 +583,21 @@ class CastflowScreenshotsTest {
                     }
                 }
                 checkTabs("Лента")
+                fun checkLargeSearch(shot: String) {
+                    val lens = descendants(root).single { it.contentDescription == "Поиск по выпускам" }
+                    assertTrue(lens.isFocusable && lens.isClickable && lens.performClick())
+                    shadowOf(Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS)
+                    val field = descendants(root).filterIsInstance<android.widget.EditText>().single()
+                    assertTrue(field.hasFocus() && field.height >= Design(app).dp(48))
+                    assertTrue(field.paint.measureText(field.hint.toString()) <= field.width)
+                    saveImage(root, shot)
+                    app.goBack()
+                    shadowOf(Looper.getMainLooper()).idleFor(450, TimeUnit.MILLISECONDS)
+                    assertTrue(descendants(root).none { it is android.widget.EditText })
+                }
                 saveImage(root, "feed-status-large.png")
+                checkLargeSearch("feed-search-large.png")
+                assertTrue(app.timeline)
 
                 val other = app.library.feed.first { !it.same(app.player.episode) }
                 val previous = app.player.episode
@@ -629,6 +641,8 @@ class CastflowScreenshotsTest {
                 assertEpisodeMarker(root, noDate.title, "10:04", status)
                 assertEpisodeMarker(root, noLength.title, day, status)
                 saveImage(root, "podcast-status-large.png")
+                checkLargeSearch("podcast-search-large.png")
+                assertEquals(source, app.channel)
                 app.downloaded()
                 shadowOf(Looper.getMainLooper()).idleFor(150, TimeUnit.MILLISECONDS)
                 checkTabs("Загрузки")
@@ -798,11 +812,18 @@ class CastflowScreenshotsTest {
                 assertNull(label(root, "Новые"))
                 assertFalse(descendants(root).any { it.contentDescription == "Все" || it.contentDescription == "Новые" })
                 assertTrue(descendants(root).any { it.contentDescription == "Доступно для скачивания" })
+                assertFalse(editors().any())
+                val search = descendants(root).single { it.contentDescription == "Поиск по выпускам" }
+                assertTrue(search.isFocusable && search.width >= d.dp(48) && search.height >= d.dp(48))
+                assertTrue(search.performClick())
+                settle()
                 val query = editors().single()
+                assertTrue(query.hasFocus())
                 assertEquals("Поиск по выпускам", query.hint.toString())
                 assertTrue(query.height >= d.dp(48))
-                query.background.setBounds(0, 0, query.width, query.height)
-                assertEquals(d.dp(34), (query.background as android.graphics.drawable.InsetDrawable).drawable!!.bounds.height())
+                val bar = query.parent as View
+                bar.background.setBounds(0, 0, bar.width, bar.height)
+                assertEquals(d.dp(34), (bar.background as android.graphics.drawable.InsetDrawable).drawable!!.bounds.height())
                 query.setText("нет совпадений")
                 assertNotNull(label(root, "Выпуски не найдены."))
                 if (!app.timeline) {
@@ -814,8 +835,22 @@ class CastflowScreenshotsTest {
                     settle()
                 }
                 assertEquals("нет совпадений", editors().single().text.toString())
-                editors().single().setText("")
+                click("Очистить поиск")
                 settle()
+                assertTrue(editors().single().text.isEmpty())
+                assertNull(label(root, "Выпуски не найдены."))
+                editors().single().setText("номер 2")
+                val entry = descendants(root).single { it.contentDescription?.startsWith("Действия выпуска: ") == true }
+                val current = app.player.episode
+                assertTrue((entry.parent as View).performClick())
+                assertTrue(app.preview?.title?.endsWith("номер 2") == true && app.player.episode === current)
+                app.goBack()
+                settle()
+                assertEquals("номер 2", editors().single().text.toString())
+                app.goBack()
+                settle()
+                assertFalse(editors().any())
+                assertTrue(descendants(root).any { it.contentDescription == "Поиск по выпускам" })
             }
             assertEquals(1, descendants(root).filterIsInstance<TextView>().count { it.text.toString() == "Январь" })
             checkEpisodeSearch()
@@ -829,8 +864,9 @@ class CastflowScreenshotsTest {
             val back = descendants(root).first { it.contentDescription == "Назад" }
             assertTrue(top(channel) in top(back)..(top(back) + back.height))
             assertTrue(top(heading) in top(description)..(top(description) + description.height))
-            val play = descendants(root).first { it.contentDescription?.startsWith("Воспроизвести: ") == true }
-            val episodeRow = play.parent as View
+            assertTrue(descendants(root).none { it.contentDescription?.startsWith("Воспроизвести: ") == true })
+            val menu = descendants(root).first { it.contentDescription?.startsWith("Действия выпуска: ") == true }
+            val episodeRow = menu.parent as View
             assertEquals(scale.dp(12), episodeRow.paddingTop)
             assertEquals(scale.dp(12), episodeRow.paddingBottom)
             assertTrue(description.height >= scale.dp(48))

@@ -291,6 +291,10 @@ class BackgroundPlaybackTest {
                 scenario.onActivity { app ->
                     app.downloaded()
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                    assertFalse(buttons(root).any { it.contentDescription == "Воспроизвести: " + ep.title })
+                    val trash = buttons(root).first { it.contentDescription == "Удалить скачанное: " + ep.title }
+                    assertTrue((trash.parent as View).performClick())
+                    assertTrue(ep.same(app.preview) && !app.player.playing && !app.player.loading)
                     val play = buttons(root).first { it.contentDescription == "Воспроизвести: " + ep.title }
                     app.player.setSpeed(20)
                     assertTrue(play.performClick()) // Actual Downloads UI; its media URL cannot resolve.

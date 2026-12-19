@@ -249,12 +249,12 @@ open class MainActivity : Activity(), Playback.Listener {
                 settingsOpen = false
                 screen.restore()
             }
+            screen.closeSearch() -> return
             channel != null -> {
                 channel = null
                 screen.restore()
             }
             timeline || offlineShelf -> section(false)
-            screen.closeSearch() -> return
             else -> finish()
         }
     }

@@ -5,6 +5,9 @@ import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.widget.ScrollView
+import android.widget.EditText
+import android.view.MotionEvent
+import android.view.inputmethod.EditorInfo
 import java.io.ByteArrayInputStream
 import java.net.HttpURLConnection
 import java.nio.ByteBuffer
@@ -120,7 +123,39 @@ class CompactUiDeviceScreenshots {
                     assertEquals(1, firstRow.map { IntArray(2).also(it::getLocationOnScreen)[1] }.distinct().size)
                     click(app, app.library.shows.getValue(sources.last()).title)
                 }
+                fun verifySearch(name: String) {
+                    scenario.onActivity { app ->
+                        val nodes = views(app.window.decorView)
+                        assertTrue(nodes.none { it is EditText })
+                        assertTrue(nodes.none { it.contentDescription?.startsWith("Воспроизвести: ") == true })
+                        click(app, "Поиск по выпускам")
+                    }
+                    probe.waitForIdleSync()
+                    SystemClock.sleep(400)
+                    scenario.onActivity { app ->
+                        val nodes = views(app.window.decorView)
+                        val input = nodes.filterIsInstance<EditText>().single()
+                        assertTrue(input.hasFocus())
+                        input.setText("Выпуск 7")
+                        input.onEditorAction(EditorInfo.IME_ACTION_SEARCH)
+                        assertEquals(if (app.timeline) 3 else 1,
+                            nodes.count { it.contentDescription?.startsWith("Действия выпуска: ") == true })
+                    }
+                    shot(prefix, name)
+                    scenario.onActivity { app ->
+                        click(app, "Очистить поиск")
+                        assertTrue(views(app.window.decorView).filterIsInstance<EditText>().single().text.isEmpty())
+                        app.goBack()
+                    }
+                    probe.waitForIdleSync()
+                    SystemClock.sleep(400)
+                    scenario.onActivity { app ->
+                        assertTrue(views(app.window.decorView).none { it is EditText })
+                        assertTrue(app.timeline || app.channel != null)
+                    }
+                }
                 shot(prefix, "podcast")
+                verifySearch("podcast-search")
                 scenario.onActivity { app ->
                     val scroll = views(app.window.decorView).filterIsInstance<ScrollView>().first()
                     scroll.scrollTo(0, scroll.getChildAt(0).height)
@@ -134,30 +169,42 @@ class CompactUiDeviceScreenshots {
                     click(app, "Лента")
                 }
                 shot(prefix, "feed")
+                verifySearch("feed-search")
+                scenario.onActivity { click(it, "Загрузки") }
+                probe.waitForIdleSync()
+                val coverBounds = Rect()
+                var previous: Podcast.Episode? = null
                 scenario.onActivity { app ->
-                    click(app, "Загрузки")
                     val titles = views(app.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
                     assertTrue(titles.contains("Скачанные выпуски · 2") && titles.contains("В очереди"))
                     val nodes = views(app.window.decorView)
                     assertEquals(2, nodes.count { it.contentDescription?.startsWith("Удалить скачанное: ") == true })
                     assertTrue(nodes.none { it.contentDescription?.startsWith("Действия выпуска: ") == true })
-                    val play = nodes.first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
-                    val tile = play.parent as ViewGroup
-                    val row = tile.parent as ViewGroup
+                    assertTrue(nodes.none { it.contentDescription?.startsWith("Воспроизвести: ") == true })
+                    val bin = nodes.first { it.contentDescription == "Удалить скачанное: " + seeded.first().title }
+                    val row = bin.parent as ViewGroup
                     assertTrue(row.isClickable && !row.isLongClickable)
-                    assertTrue(views(tile).any { it is Design.Artwork })
-                    val previous = app.player.episode
-                    assertTrue(row.performClick())
-                    assertTrue(seeded.first().same(app.preview) && app.player.episode === previous && !app.player.playing)
-                    click(app, "Назад")
+                    assertEquals(listOf(bin), views(row).filter { it !== row && it.isClickable }.toList())
+                    val cover = views(row).filterIsInstance<Design.Artwork>().single()
+                    assertTrue(!cover.isClickable && cover.getGlobalVisibleRect(coverBounds))
+                    assertTrue(cover.width >= Design(app).dp(48) && cover.height == cover.width)
+                    previous = app.player.episode
+                }
+                val down = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        coverBounds.exactCenterX(), coverBounds.exactCenterY(), 0)
+                    try { probe.sendPointerSync(event) } finally { event.recycle() }
                 }
                 probe.waitForIdleSync()
                 scenario.onActivity { app ->
+                    assertTrue(seeded.first().same(app.preview) && app.player.episode === previous &&
+                        !app.player.playing && !app.player.loading)
                     val play = views(app.window.decorView).first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
-                    val cover = views(play.parent as View).filterIsInstance<Design.Artwork>().single()
-                    assertTrue(play.width >= Design(app).dp(48) && play.height == play.width)
-                    assertTrue(play.width == cover.width && play.top == cover.top && play.left == cover.left)
+                    assertTrue(play.width >= Design(app).dp(48) && play.height >= Design(app).dp(48))
                     assertTrue(play.performClick())
+                    app.goBack()
+                    assertTrue(app.offlineShelf && app.preview == null)
                 }
                 fun await(label: String, condition: (MainActivity) -> Boolean) {
                     val until = SystemClock.elapsedRealtime() + 15_000

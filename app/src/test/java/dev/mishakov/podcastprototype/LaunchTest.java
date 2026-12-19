@@ -207,10 +207,15 @@ public class LaunchTest {
             assertEquals(0,a.mediaHits.get());
             assertNull(a.getPlayer().episode);
             snapshot(a,"02-episodes");
+            assertNull(tag(a,"Воспроизвести: Звук & город"));
+            tap(label(a,"Звук & город"));
+            assertNull(a.getPlayer().episode);
+            assertEquals(0,a.mediaHits.get());
             tap(tag(a,"Воспроизвести: Звук & город"));
             waitFor(()->a.getPlayer().playing || a.getPlayer().error!=null);
             assertNull(a.getPlayer().error);
             assertEquals(1,a.mediaHits.get());
+            tap(tag(a,"Назад"));
             NotificationManager notices = a.service.get().getSystemService(NotificationManager.class);
             assertEquals(1,notices.getActiveNotifications().length);
             android.service.notification.StatusBarNotification active = notices.getActiveNotifications()[0];
@@ -272,6 +277,10 @@ public class LaunchTest {
             waitFor(()->label(a,"Выпуски")!=null);
             assertNull(a.service);
             a.deferPlayback = true;
+            assertNull(tag(a,"Воспроизвести: Звук & город"));
+            tap(label(a,"Звук & город"));
+            assertNull(a.getPlayer().episode);
+            assertEquals(0,a.mediaHits.get());
             tap(tag(a,"Воспроизвести: Звук & город"));
             assertNotNull(a.pending);
             assertEquals(0,a.mediaHits.get());
