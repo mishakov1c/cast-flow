@@ -66,10 +66,19 @@ class CastflowScreenshotsTest {
             val peak = layer.getPixel(162, 162)
             assertTrue(android.graphics.Color.alpha(peak) > 240)
             assertTrue(android.graphics.Color.blue(peak) > android.graphics.Color.red(peak))
+            val ink = android.graphics.Rect()
             for (y in 0 until 324) for (x in 0 until 324) {
+                val alpha = android.graphics.Color.alpha(layer.getPixel(x, y))
                 if ((x - 162) * (x - 162) + (y - 162) * (y - 162) > 99 * 99)
-                    assertTrue("Foreground clipped at $x,$y", android.graphics.Color.alpha(layer.getPixel(x, y)) < 128)
+                    assertTrue("Foreground clipped at $x,$y", alpha < 128)
+                if (alpha >= 128) ink.union(x, y, x + 1, y + 1)
             }
+            // Measure visible pixels, not the transparent margins of the square source.
+            // The mdpi resource is resampled to the same 324 px canvas.
+            val tolerance = if (previewAtNativeDensity) 1f else 2f
+            assertEquals("Wave horizontal centre: $ink", 162f, ink.exactCenterX(), tolerance)
+            assertEquals("Wave vertical centre: $ink", 162f, ink.exactCenterY(), tolerance)
+            assertTrue("Unexpected wave size: $ink", ink.width() in 154..163 && ink.height() in 122..131)
             if (!previewAtNativeDensity) return
             // The preview is 3 px/dp. An mdpi resource stretched to this size hides edge detail.
             assertEquals(480, context.resources.displayMetrics.densityDpi)

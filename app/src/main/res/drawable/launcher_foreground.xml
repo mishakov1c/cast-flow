@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The coloured wave occupies 52 of the adaptive icon's 108 dp, inside the safe circle. -->
+<!-- Keep the same 63.5% square layer. The visible wave is 6 px below centre in the 1254 px asset. -->
 <inset xmlns:android="http://schemas.android.com/apk/res/android"
     android:drawable="@drawable/castflow_wave"
-    android:insetLeft="19%"
-    android:insetRight="17.5%"
-    android:insetTop="18.6%"
-    android:insetBottom="17.9%" />
+    android:insetLeft="18.25%"
+    android:insetRight="18.25%"
+    android:insetTop="17.95%"
+    android:insetBottom="18.55%" />
