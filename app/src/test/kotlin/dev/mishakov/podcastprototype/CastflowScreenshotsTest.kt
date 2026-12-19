@@ -188,7 +188,7 @@ class CastflowScreenshotsTest {
     }
 
     @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
-        val version = "0.3.0-beta.3"
+        val version = "0.3.1"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { url ->
@@ -199,7 +199,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.3.0-beta.2 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.3.0 · Стабильный канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
@@ -227,7 +227,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun quotaIsVisibleAndMissingApkKeepsTheInstallerBlocked() {
-        val version = "0.3.0"
+        val version = "0.3.1"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { ReleaseConnection(it, "", 429) }
@@ -253,7 +253,7 @@ class CastflowScreenshotsTest {
         try {
             Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
                 val app = c.get()
-                app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0-beta.3"))) }
+                app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.1"))) }
                 ready(app)
                 val dialog = aboutFromToolbar(app)
                 val download = dialog.requireViewById<TextView>(android.R.id.button1)
@@ -284,7 +284,7 @@ class CastflowScreenshotsTest {
                 } catch (_: InterruptedException) {
                     interrupted.countDown()
                 }
-                ReleaseConnection(it, releaseList(releaseJson("0.3.0")))
+                ReleaseConnection(it, releaseList(releaseJson("0.3.1")))
             }
             ready(app)
             val dialog = aboutFromToolbar(app)
@@ -295,7 +295,7 @@ class CastflowScreenshotsTest {
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0-beta.2"))) }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("0.3.1-beta.1"))) }
             val reopened = aboutFromToolbar(app)
             awaitStatus { message(reopened) == "Установлена последняя версия" }
             val window = requireNotNull(reopened.window)

@@ -80,6 +80,26 @@ class UpdateCheckTest {
         assertEquals("0.2.0-beta.10", (result as UpdateCheck.Result.Available).version)
     }
 
+    @Test fun acceptedBetaMovesToStableAndIgnoresLaterPreviewsAfterUpgrade() {
+        fun check(installed: String, vararg releases: JSONObject) = UpdateCheck.check(installed) { url ->
+            assertEquals(UpdateCheck.STATIC, url.toString())
+            ReleaseConnection(url, staticFeed(*releases))
+        }
+        val stable = releaseJson("0.3.0")
+        val beta = releaseJson("0.3.0-beta.2")
+        val update = check("0.3.0-beta.2", beta, stable) as UpdateCheck.Result.Available
+        assertEquals("0.3.0", update.version)
+        assertEquals("$CAST_TEST_RELEASES/download/v0.3.0/Castflow-0.3.0.apk", requireNotNull(update.apk).url)
+        assertEquals(update, fake("0.3.0-beta.2", stable, beta))
+        val preview = releaseJson("0.4.0-beta.1")
+        val current = UpdateCheck.Result.Current("0.3.0", false)
+        assertEquals(current, check("0.3.0", preview, stable))
+        assertEquals(current, fake("0.3.0", stable, preview))
+        val next = check("0.3.0", preview, releaseJson("0.3.1")) as UpdateCheck.Result.Available
+        assertEquals("0.3.1", next.version)
+        assertNotNull(next.apk)
+    }
+
     @Test fun stableUsesStaticStableChannelAndBrokenStaticFallsBack() {
         val current = UpdateCheck.check("0.2.0") { url ->
             assertEquals(UpdateCheck.STATIC, url.toString())
