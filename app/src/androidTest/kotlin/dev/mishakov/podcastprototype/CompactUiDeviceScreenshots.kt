@@ -62,7 +62,8 @@ class CompactUiDeviceScreenshots {
             assertTrue("Screenshot lab must start without a user library", db.load().shows.isEmpty())
             sources.forEachIndexed { i, source ->
                 val title = if (i == 1) "Январь" else "Подкаст $i — длинное название из нескольких слов"
-                db.save(Podcast(source, title, List(6) { n ->
+                // Keep a full row below the fold even at 430 x 900 dp with compact metadata.
+                db.save(Podcast(source, title, List(8) { n ->
                     Podcast.Episode(source, title, "Выпуск $n — проверяем длинные названия на экране",
                         "https://example.invalid/compact-$i-$n.mp3", 2543, 1_768_000_000_000L + 86400000L * n,
                         "Идём вдоль набережной, слушаем ночной город и узнаём, как записывают звуки улиц.")
@@ -123,7 +124,8 @@ class CompactUiDeviceScreenshots {
                 scenario.onActivity { app ->
                     val scroll = views(app.window.decorView).filterIsInstance<ScrollView>().first()
                     scroll.scrollTo(0, scroll.getChildAt(0).height)
-                    assertTrue("detail did not scroll", scroll.scrollY > 0)
+                    assertTrue("Podcast scrollY=${scroll.scrollY}, content=${scroll.getChildAt(0).height}, viewport=${scroll.height}",
+                        scroll.scrollY >= Design(app).dp(48))
                 }
                 shot(prefix, "podcast-collapsed")
                 scenario.onActivity { app ->

@@ -22,7 +22,8 @@ for mode in narrow wide; do
     adb shell cmd uimode night no
     variant=wide-light-430dp
   fi
-  adb shell am instrument -w -e compactVariant "$variant" -e class dev.mishakov.podcastprototype.CompactUiDeviceScreenshots "$runner" > "$dest/$mode.txt"
+  echo "Capturing $variant"
+  adb shell am instrument -w -e compactVariant "$variant" -e class dev.mishakov.podcastprototype.CompactUiDeviceScreenshots "$runner" | tee "$dest/$mode.txt"
   grep -F 'OK (1 test)' "$dest/$mode.txt"
   adb pull "/sdcard/Android/data/$pkg/files/castflow-compact-screens/" "$dest/$mode"
   test "$(find "$dest/$mode" -name "$mode-*.png" | wc -l)" -eq 14
