@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.mishakov.podcastprototype
 
-import android.app.AlertDialog
+import android.app.Dialog
+import android.view.Gravity
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Rect
@@ -57,9 +58,14 @@ class CastflowScreenshotsTest {
     }
 
     private fun snapshot(root: View, filename: String) {
-        val directory = System.getProperty("podcast.test.snapshots") ?: return
+        if (System.getProperty("podcast.test.snapshots") == null) return
         shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
         assertTrue(root.width >= 380 && root.height >= 800)
+        saveImage(root, filename)
+    }
+
+    private fun saveImage(root: View, filename: String) {
+        val directory = System.getProperty("podcast.test.snapshots") ?: return
         val bitmap = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
         try {
             root.draw(Canvas(bitmap))
@@ -90,16 +96,16 @@ class CastflowScreenshotsTest {
         }
     }
 
-    private fun aboutFromToolbar(app: MainActivity): AlertDialog {
+    private fun aboutFromToolbar(app: MainActivity): Dialog {
         val root = requireNotNull(app.findViewById<View>(android.R.id.content))
         if (descendants(root).none { it.contentDescription == "Проверить обновления" }) {
             assertTrue(descendants(root).first { it.contentDescription == "Настройки" }.performClick())
         }
         assertTrue(descendants(root).first { it.contentDescription == "Проверить обновления" }.performClick())
-        return requireNotNull(ShadowAlertDialog.getLatestAlertDialog())
+        return requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
     }
 
-    private fun message(dialog: AlertDialog) =
+    private fun message(dialog: Dialog) =
         dialog.findViewById<TextView>(android.R.id.message)?.text.toString()
 
     private fun awaitStatus(test: () -> Boolean) {
@@ -123,8 +129,8 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertTrue(message(dialog).startsWith("Castflow 0.2.0-beta.8"))
-            val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 0.2.0-beta.9 · Бета-канал"))
+            val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
             assertTrue(message(dialog).contains("Доступно обновление $version"))
@@ -148,7 +154,7 @@ class CastflowScreenshotsTest {
             app.response = { ReleaseConnection(it, "", 429) }
             ready(app)
             val dialog = aboutFromToolbar(app)
-            val button = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val button = dialog.requireViewById<TextView>(android.R.id.button1)
             awaitStatus { message(dialog).contains("ограничил число запросов") }
             assertEquals("Повторить", button.text.toString())
             assertNull(shadowOf(app).nextStartedActivity)
@@ -177,16 +183,23 @@ class CastflowScreenshotsTest {
             }
             ready(app)
             val dialog = aboutFromToolbar(app)
-            val check = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertTrue(entered.await(4, TimeUnit.SECONDS))
             assertFalse(check.isEnabled)
-            assertTrue(dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick())
+            assertTrue(dialog.requireViewById<TextView>(android.R.id.button2).performClick())
             shadowOf(Looper.getMainLooper()).idle()
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.2.0-beta.8"))) }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.2.0-beta.9"))) }
             val reopened = aboutFromToolbar(app)
-            awaitStatus { message(reopened).contains("последняя версия") }
+            awaitStatus { message(reopened) == "Установлена последняя версия" }
+            val window = requireNotNull(reopened.window)
+            assertEquals(Gravity.CENTER, window.attributes.gravity and (Gravity.HORIZONTAL_GRAVITY_MASK or Gravity.VERTICAL_GRAVITY_MASK))
+            assertEquals(View.GONE, reopened.requireViewById<View>(android.R.id.button1).visibility)
+            assertNotNull(label(window.decorView, "Закрыть"))
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+            assertTrue(window.decorView.width > 0 && window.decorView.height > 0)
+            saveImage(window.decorView, "update-current.png")
             assertEquals(2, app.checks.get())
             assertNull(shadowOf(app).nextStartedActivity)
         }
@@ -381,6 +394,9 @@ class CastflowScreenshotsTest {
             app.goBack()
             click("Подписки")
             assertEquals("Январь", descendants(root).filterIsInstance<android.widget.EditText>().single().text.toString())
+            val add = descendants(root).first { it.contentDescription == "Добавить подкаст" }
+            assertEquals(Design(app).dp(48), add.layoutParams.width)
+            assertEquals(Design(app).dp(48), add.layoutParams.height)
             click("Добавить подкаст")
             val dialog = requireNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog())
             val sheet = requireNotNull(dialog.window).decorView

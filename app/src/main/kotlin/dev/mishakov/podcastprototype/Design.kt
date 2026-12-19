@@ -37,6 +37,7 @@ class Design(private val context: Context) {
     val bg = context.getColor(R.color.background)
     val accent = context.getColor(R.color.accent)
     val card = if (dark) 0xFF20202B.toInt() else Color.WHITE
+    val panel = if (dark) 0xFF282735.toInt() else 0xFFF1EEFA.toInt()
     val text = if (dark) 0xFFF6F4FC.toInt() else 0xFF1E1C2A.toInt()
     val muted = if (dark) 0xFFB8B8CC.toInt() else 0xFF615F74.toInt()
     val tint = if (dark) 0xFF363053.toInt() else 0xFFEBE7FF.toInt()
@@ -137,7 +138,11 @@ class Design(private val context: Context) {
         override fun onDraw(canvas: Canvas) {
             val size = minOf(width, height).toFloat()
             val density = resources.displayMetrics.density
-            val icon = if (glyph == "back15" || glyph == "ahead30") 34f * density else maxOf(density * 23f, size * 0.53f)
+            val icon = when (glyph) {
+                "back15", "ahead30" -> 34f * density
+                "add" -> 24f * density
+                else -> maxOf(density * 23f, size * 0.53f)
+            }
             val scale = minOf(size, icon) / 24f
             canvas.save()
             canvas.translate(width / 2f - scale * 12f, height / 2f - scale * 12f)

@@ -61,10 +61,11 @@ jobs:
           download_baseline 0.2.0-beta.6 Castflow-0.2.0-beta.6.apk 702911556a12bfdf4ab7de3c2e56c1f836db11a856eab0ff795ff68dc1528d00
 
           download_baseline 0.2.0-beta.7 Castflow-0.2.0-beta.7.apk 3bf5ba35a8bbf6d76fe68bff29ac369de6ab90753c70df68a903fe98a4af7c6a
+          download_baseline 0.2.0-beta.8 Castflow-0.2.0-beta.8.apk 55a46ece53e1754100cde3a33913c770978186460378647f798a5d4511953c6e
       - name: Test static update catalog generator
         run: python3 -m unittest discover -s tools -p test_build_update_catalog.py
 
-      - name: Verify playback, historical SQLite, installed beta.1–beta.7 upgrades, and separate package identities
+      - name: Verify playback, historical SQLite, installed beta.1–beta.8 upgrades, and separate package identities
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
@@ -109,12 +110,12 @@ jobs:
           PY
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/verified"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.2.0-beta.8-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.2.0-beta.9-debug.apk"
           cd "$RUNNER_TEMP/verified"
-          apk=Castflow-0.2.0-beta.8-debug.apk
+          apk=Castflow-0.2.0-beta.9-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='10' versionName='0.2.0-beta.8'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='11' versionName='0.2.0-beta.9'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/badging.txt"
           # Read the two manifest integers by value. The human-readable
@@ -135,12 +136,12 @@ jobs:
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/unsigned"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.8-unsigned.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.9-unsigned.apk"
           cd "$RUNNER_TEMP/unsigned"
-          apk=Castflow-0.2.0-beta.8-unsigned.apk
+          apk=Castflow-0.2.0-beta.9-unsigned.apk
           if "$tools/apksigner" verify "$apk"; then exit 1; fi
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/beta-badging.txt"
-          grep -F "package: name='dev.mishakov.awesomecast' versionCode='10' versionName='0.2.0-beta.8'" "$RUNNER_TEMP/beta-badging.txt"
+          grep -F "package: name='dev.mishakov.awesomecast' versionCode='11' versionName='0.2.0-beta.9'" "$RUNNER_TEMP/beta-badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/beta-badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/beta-badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/beta-badging.txt"; then exit 1; fi
@@ -285,7 +286,7 @@ jobs:
                             '09-episode-artwork-synthetic.png', '10-subscriptions-real-artwork-synthetic.png',
                             '11-timeline-row-artwork-synthetic.png', '12-podcast-row-artwork-synthetic.png',
                             'compact-subscriptions.png', 'compact-grid.png', 'compact-podcast.png',
-                            'compact-feed.png', 'compact-downloads.png', 'compact-settings.png'}
+                            'compact-feed.png', 'compact-downloads.png', 'compact-settings.png', 'update-current.png'}
           assert {s.name for s in shots} == expected_shots and all(s.stat().st_size > 0 for s in shots)
           print(f'PASS {sum(passed.values())} JVM and Robolectric cases, {len(shots)} synthetic snapshots')
           PY
@@ -398,11 +399,11 @@ jobs:
           for kind in verified unsigned; do
             (cd "$RUNNER_TEMP/combined-inputs/$kind"; sha256sum --check SHA256SUMS.txt)
           done
-          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.2.0-beta.8-debug.apk"
-          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.2.0-beta.8-unsigned.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.2.0-beta.9-debug.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.2.0-beta.9-unsigned.apk"
           cp -r "$RUNNER_TEMP/combined-inputs/verified" "$RUNNER_TEMP/verified"
           cp -r "$RUNNER_TEMP/combined-inputs/unsigned" "$RUNNER_TEMP/unsigned"
-          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.8-unsigned.apk"
+          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.2.0-beta.9-unsigned.apk"
           cat "$RUNNER_TEMP/unsigned/SHA256SUMS.txt"
 
       - name: Save the unsigned beta input (not for distribution)

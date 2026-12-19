@@ -361,7 +361,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }, 48, 48)
         } else if (back == null) {
             if (!app.timeline && !app.offlineShelf) {
-                d.add(bar, d.action("add", "Добавить подкаст", d.buttonText, d.accent, app::addScreen), 48, 48)
+                d.add(bar, d.action("add", "Добавить подкаст", d.accent, Color.TRANSPARENT, app::addScreen), 48, 48)
             } else if (app.timeline) {
                 refresh = d.add(bar, d.action("refresh", "Обновить все подписки", d.accent, Color.TRANSPARENT, app::refreshAll), 48, 48)
             }

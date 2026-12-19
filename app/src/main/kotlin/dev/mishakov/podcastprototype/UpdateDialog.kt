@@ -2,9 +2,12 @@
 package dev.mishakov.podcastprototype
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
+import android.view.Gravity
+import android.view.Window
 import android.view.View
-import android.widget.TextView
+import android.widget.ScrollView
+import dev.mishakov.podcastprototype.Design.Companion.AUTO
 import java.io.File
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Future
@@ -22,16 +25,41 @@ internal class UpdateDialog(
     private var generation = 0
     private var external = 0
     private var ready: Pair<UpdateCheck.Apk, File>? = null
-    private val heading = "Castflow $version"
-    private val dialog = AlertDialog.Builder(activity)
-        .setTitle("Обновление Castflow")
-        .setMessage(heading)
-        .setPositiveButton("Повторить", null)
-        .setNegativeButton("Закрыть", null)
-        .create()
-    private val button get() = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+    private val d = Design(activity)
+    private val dialog = Dialog(activity)
+    private val symbol = d.symbol("info", d.accent)
+    private val messageView = d.label("", 18, d.text, true)
+    private val button = d.cta("") {}
+    private val negative = d.cta("Закрыть", dialog::dismiss)
 
     init {
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setTitle("Обновление Castflow")
+        val card = d.box(false)
+        card.background = d.rounded(d.card, 24).apply { setStroke(d.dp(1), d.outline) }
+        d.pad(card, 17, 19)
+        val row = d.line(card, d.box(true))
+        d.add(row, symbol, 38, 38).background = d.rounded(d.tint, 19)
+        symbol.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        d.gap(row, 10)
+        val labels = d.add(row, d.box(false), 0, AUTO, 1f)
+        d.line(labels, messageView)
+        messageView.id = android.R.id.message
+        messageView.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        d.gap(labels, 4)
+        val channel = if ("-beta." in version) "Бета-канал" else "Стабильный канал"
+        d.line(labels, d.label("Castflow $version · $channel", 15, d.muted))
+        d.gap(card, 16)
+        d.line(card, button).id = android.R.id.button1
+        d.line(card, negative).id = android.R.id.button2
+        negative.setTextColor(d.accent)
+        d.tap(negative, d.tint, 26, null, dialog::dismiss)
+        dialog.setContentView(ScrollView(activity).apply { addView(card) })
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setGravity(Gravity.CENTER)
+        }
+        dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             cancel()
             closed(this)
@@ -40,7 +68,8 @@ internal class UpdateDialog(
 
     fun show() {
         dialog.show()
-        dialog.findViewById<TextView>(android.R.id.message)?.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        val width = (activity.resources.configuration.screenWidthDp - 40).coerceIn(1, 420)
+        dialog.window?.setLayout(d.dp(width), AUTO)
         startCheck()
     }
 
@@ -60,7 +89,7 @@ internal class UpdateDialog(
     }
 
     private fun status(message: String, label: String? = null, action: () -> Unit = {}) {
-        dialog.setMessage("$heading\n\n$message")
+        messageView.text = message
         button.visibility = if (label == null) View.GONE else View.VISIBLE
         button.isEnabled = label != null
         button.text = label
@@ -104,9 +133,12 @@ internal class UpdateDialog(
                     else status("Доступно обновление ${result.version}. Размер ${(apk.size + 1023) / 1024} КБ.",
                         "Скачать APK") { startDownload(apk) }
                 }
-                is UpdateCheck.Result.Current -> status(if (result.installedAhead)
-                    "Установленная версия новее опубликованной (${result.published})."
-                    else "Установлена последняя версия для этого канала.")
+                is UpdateCheck.Result.Current -> if (result.installedAhead) {
+                    status("Установленная версия новее опубликованной (${result.published}).")
+                } else {
+                    symbol.set("downloaded", "Версия актуальна")
+                    status("Установлена последняя версия")
+                }
                 UpdateCheck.Result.NoRelease -> status("Для этого канала пока нет опубликованных версий.")
                 is UpdateCheck.Result.Error -> retry(when (result.reason) {
                     UpdateCheck.Reason.NETWORK -> "Нет связи с GitHub. Проверьте интернет."
@@ -123,7 +155,6 @@ internal class UpdateDialog(
     private fun retry(message: String) = status(message, "Повторить") { startCheck() }
 
     private fun startDownload(apk: UpdateCheck.Apk) {
-        val negative = dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
         negative.text = "Отмена"
         status("Загрузка ${apk.version} · 0%")
         val ticket = generation + 1

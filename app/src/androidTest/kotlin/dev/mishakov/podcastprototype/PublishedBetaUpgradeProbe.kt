@@ -55,12 +55,12 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun installNextVerifiedFixture() {
         enabled()
-        check(version() == "0.2.0-beta.8")
+        check(version() == "0.2.0-beta.9")
         InstallerExercise().run()
     }
 
     // JUnit enumerates every method, including synthetic lambda signatures, on
-    // old APKs. Isolate references to beta.8-only classes from the migration tests.
+    // old APKs. Isolate references to classes introduced in beta.8 from the migration tests.
     private inner class InstallerExercise {
         fun run() {
             val automation = instrumentation.uiAutomation
@@ -159,7 +159,7 @@ class PublishedBetaUpgradeProbe {
             "0.2.0-beta.1" -> 2
             "0.2.0-beta.2" -> 3
             "0.2.0-beta.3", "0.2.0-beta.4", "0.2.0-beta.5" -> 4
-            "0.2.0-beta.6", "0.2.0-beta.7" -> 5
+            "0.2.0-beta.6", "0.2.0-beta.7", "0.2.0-beta.8" -> 5
             else -> error("Unexpected historical APK")
         }
         assertEquals(expected, version())
@@ -196,7 +196,7 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay() {
         enabled()
-        assertEquals("0.2.0-beta.8", version())
+        assertEquals("0.2.0-beta.9", version())
         assertTrue(context.getSharedPreferences("episodes", Context.MODE_PRIVATE).getBoolean("new-only", false))
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)

@@ -180,13 +180,19 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
     fun small(shell: LinearLayout) {
         val bar = d.line(shell, d.box(false))
         mini = bar
-        bar.setBackgroundColor(d.card)
+        val radius = d.dp(20).toFloat()
+        bar.background = d.rounded(d.panel, 0).apply {
+            cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+        }
+        (bar.layoutParams as LinearLayout.LayoutParams).bottomMargin = d.dp(6)
+        bar.setPadding(0, d.dp(2), 0, 0)
         progress = d.add(bar, ProgressBar(app, null, android.R.attr.progressBarStyleHorizontal), ALL, 2).apply {
+            (layoutParams as LinearLayout.LayoutParams).setMargins(d.dp(18), 0, d.dp(18), 0)
             progressTintList = ColorStateList.valueOf(d.accent)
             progressBackgroundTintList = ColorStateList.valueOf(d.outline)
         }
         val row = d.line(bar, d.box(true))
-        d.pad(row, 8, 2)
+        d.pad(row, 8, 4)
         val target = d.add(row, d.box(true), 0, AUTO, 1f)
         d.tap(target, Color.TRANSPARENT, 13, "Открыть плеер", app::fullPlayer)
         artwork = d.add(target, d.box(false), 36, 36)
