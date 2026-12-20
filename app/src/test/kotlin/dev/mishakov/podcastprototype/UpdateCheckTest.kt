@@ -84,6 +84,16 @@ class UpdateCheckTest {
                 assertEquals(if (fallback) expected else expected.take(1), hosts)
                 return result
             }
+            val accepted = releaseJson("0.4.0-beta.4")
+            val one = releaseJson("1.0.0")
+            for (includeBeta in listOf(false, true)) {
+                for (installed in listOf("0.3.0", "0.4.0-beta.4")) {
+                    val update = offered(installed, includeBeta, accepted, one, stable) as UpdateCheck.Result.Available
+                    assertEquals("1.0.0", update.apk?.version)
+                }
+                assertEquals(UpdateCheck.Result.Current("1.0.0", false),
+                    offered("1.0.0", includeBeta, accepted, one))
+            }
             for (installed in listOf("0.3.0", "0.4.0-beta.2")) {
                 val selected = offered(installed, true, stable, preview) as UpdateCheck.Result.Available
                 assertEquals("0.4.0-beta.3", selected.apk?.version)

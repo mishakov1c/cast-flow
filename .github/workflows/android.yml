@@ -69,10 +69,11 @@ jobs:
           download_baseline 0.4.0-beta.1 Castflow-0.4.0-beta.1.apk b3ceb6d35c39e2fdab84a2d639ac5ef6a3bd89c80b849c27de3de24362323001
           download_baseline 0.4.0-beta.2 Castflow-0.4.0-beta.2.apk 69bf0714fed8a4f524042664f466f582133bf41fc9c764590df9693c13566aa1
           download_baseline 0.4.0-beta.3 Castflow-0.4.0-beta.3.apk eecfe9c49a3aa0b6ef019e19c0c8e6d3d4bd366669524c4912364f18e69697d7
+          download_baseline 0.4.0-beta.4 Castflow-0.4.0-beta.4.apk 7f401bd79c68e9b56365bac104ab29b1dfd9884dcdeaf1c962acdfc12b9754fb
       - name: Test static update catalog generator
         run: python3 -m unittest discover -s tools -p test_build_update_catalog.py
 
-      - name: Verify playback, historical SQLite, upgrades from all fourteen published betas and stable 0.3.0, and separate package identities
+      - name: Verify playback, historical SQLite, upgrades from all fifteen published betas and stable 0.3.0, and separate package identities
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 35
@@ -117,12 +118,12 @@ jobs:
           PY
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/verified"
-          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-0.4.0-beta.4-debug.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/verified/Castflow-1.0.0-debug.apk"
           cd "$RUNNER_TEMP/verified"
-          apk=Castflow-0.4.0-beta.4-debug.apk
+          apk=Castflow-1.0.0-debug.apk
           "$tools/apksigner" verify --verbose --print-certs "$apk"
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='18' versionName='0.4.0-beta.4'" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='dev.mishakov.podcastprototype' versionCode='19' versionName='1.0.0'" "$RUNNER_TEMP/badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/badging.txt"
           # Read the two manifest integers by value. The human-readable
@@ -138,17 +139,17 @@ jobs:
           wc -c "$apk"
           sha256sum "$apk" | tee SHA256SUMS.txt
 
-      - name: Prepare and verify the unsigned beta input
+      - name: Prepare and verify the unsigned stable input
         run: |
           set -euo pipefail
           tools="$ANDROID_HOME/build-tools/36.0.0"
           mkdir -p "$RUNNER_TEMP/unsigned"
-          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-0.4.0-beta.4-unsigned.apk"
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/unsigned/Castflow-1.0.0-unsigned.apk"
           cd "$RUNNER_TEMP/unsigned"
-          apk=Castflow-0.4.0-beta.4-unsigned.apk
+          apk=Castflow-1.0.0-unsigned.apk
           if "$tools/apksigner" verify "$apk"; then exit 1; fi
           "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/stable-badging.txt"
-          grep -F "package: name='dev.mishakov.awesomecast' versionCode='18' versionName='0.4.0-beta.4'" "$RUNNER_TEMP/stable-badging.txt"
+          grep -F "package: name='dev.mishakov.awesomecast' versionCode='19' versionName='1.0.0'" "$RUNNER_TEMP/stable-badging.txt"
           grep -F "launchable-activity: name='dev.mishakov.podcastprototype.MainActivity'" "$RUNNER_TEMP/stable-badging.txt"
           grep -Fx "application-label:'Castflow'" "$RUNNER_TEMP/stable-badging.txt"
           if grep -q '^application-debuggable' "$RUNNER_TEMP/stable-badging.txt"; then exit 1; fi
@@ -178,7 +179,7 @@ jobs:
               assert actual == kind or actual in numeric[kind], actual
           permissions = {perm.get(android+'name') for perm in root.findall('uses-permission')}
           assert {'android.permission.REQUEST_INSTALL_PACKAGES', 'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'android.permission.WAKE_LOCK'} <= permissions
-          print('PASS private storage, TLS-only, non-debuggable beta APK and separate non-exported FGS types.')
+          print('PASS private storage, TLS-only, non-debuggable stable APK and separate non-exported FGS types.')
           PYMANIFEST
           python3 - "$apk" "$GITHUB_WORKSPACE" <<'PYCOPY'
           import pathlib, sys, zipfile
@@ -405,23 +406,23 @@ jobs:
           name: Castflow-native-verified-input
           path: ${{ runner.temp }}/combined-inputs
 
-      - name: Verify both beta inputs
+      - name: Verify both stable inputs
         run: |
           set -euo pipefail
           for kind in verified unsigned; do
             (cd "$RUNNER_TEMP/combined-inputs/$kind"; sha256sum --check SHA256SUMS.txt)
           done
-          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-0.4.0-beta.4-debug.apk"
-          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-0.4.0-beta.4-unsigned.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/verified/Castflow-1.0.0-debug.apk"
+          test -f "$RUNNER_TEMP/combined-inputs/unsigned/Castflow-1.0.0-unsigned.apk"
           cp -r "$RUNNER_TEMP/combined-inputs/verified" "$RUNNER_TEMP/verified"
           cp -r "$RUNNER_TEMP/combined-inputs/unsigned" "$RUNNER_TEMP/unsigned"
-          wc -c "$RUNNER_TEMP/unsigned/Castflow-0.4.0-beta.4-unsigned.apk"
+          wc -c "$RUNNER_TEMP/unsigned/Castflow-1.0.0-unsigned.apk"
           cat "$RUNNER_TEMP/unsigned/SHA256SUMS.txt"
 
-      - name: Save the unsigned beta input (not for distribution)
+      - name: Save the unsigned stable input (not for distribution)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: Castflow-unsigned-beta
+          name: Castflow-unsigned-stable
           path: ${{ runner.temp }}/unsigned/
           if-no-files-found: error
           retention-days: 14

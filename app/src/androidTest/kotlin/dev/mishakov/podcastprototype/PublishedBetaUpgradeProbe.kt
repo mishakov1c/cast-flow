@@ -55,7 +55,7 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun installNextVerifiedFixture() {
         enabled()
-        check(version() == "0.4.0-beta.4")
+        check(version() == "1.0.0")
         InstallerExercise().run()
     }
 
@@ -69,7 +69,7 @@ class PublishedBetaUpgradeProbe {
             ).use { it.readBytes() }
             check(bytes.size > 500000)
             val hash = digest(bytes).joinToString("") { "%02x".format(it) }
-            val next = "1.0.0"
+            val next = "1.0.1"
             val url = "${UpdateCheck.RELEASES}/download/v$next/Castflow-$next.apk"
             val apk = UpdateCheck.Apk(next, "v$next", url, bytes.size.toLong(), hash)
             val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -160,7 +160,7 @@ class PublishedBetaUpgradeProbe {
             "0.2.0-beta.2" -> 3
             "0.2.0-beta.3", "0.2.0-beta.4", "0.2.0-beta.5" -> 4
             "0.2.0-beta.6", "0.2.0-beta.7", "0.2.0-beta.8", "0.2.0-beta.9", "0.3.0-beta.1", "0.3.0-beta.2", "0.3.0" -> 5
-            "0.4.0-beta.1", "0.4.0-beta.2", "0.4.0-beta.3" -> 6
+            "0.4.0-beta.1", "0.4.0-beta.2", "0.4.0-beta.3", "0.4.0-beta.4" -> 6
             else -> error("Unexpected historical APK")
         }
         assertEquals(expected, version())
@@ -197,7 +197,7 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay() {
         enabled()
-        assertEquals("0.4.0-beta.4", version())
+        assertEquals("1.0.0", version())
         assertTrue(context.getSharedPreferences("episodes", Context.MODE_PRIVATE).getBoolean("new-only", false))
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)
