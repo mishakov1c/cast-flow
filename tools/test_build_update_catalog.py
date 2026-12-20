@@ -28,7 +28,7 @@ class CatalogTest(unittest.TestCase):
     def test_one_replaces_previous_stable_and_retains_accepted_beta(self):
         stable, accepted = release("v1.0.0"), release("v0.4.0-beta.4")
         result = catalog([accepted, release("v0.3.0"), stable], "v1.0.0")
-        self.assertEqual([stable, accepted], result["releases"])
+        self.assertEqual([accepted, stable], result["releases"])
 
     def test_required_asset_must_be_uploaded_and_official(self):
         with self.assertRaises(ValueError):
