@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # CI only: Robolectric 4.16.1 pulls instrumented SDKs outside Gradle's normal cache.
-# Fetch and verify the two APIs used in @Config before starting Robolectric workers.
+# Fetch and verify the three APIs used in @Config before starting Robolectric workers.
 set -euo pipefail
 base="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
-for sdk in 9-robolectric-4913185-2-i7 15-robolectric-13954326-i7; do
+for sdk in 8.1.0-robolectric-4611349-i7 9-robolectric-4913185-2-i7 15-robolectric-13954326-i7; do
     dir="$base/$sdk"
     file="android-all-instrumented-$sdk.jar"
     mkdir -p "$dir"

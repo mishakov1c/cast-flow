@@ -248,9 +248,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
-          key: awesomecast-robolectric-4.16.1-sdk28-sdk35-i7-v1
+          key: awesomecast-robolectric-4.16.1-sdk27-sdk28-sdk35-i7-v1
 
-      - name: Fetch and verify instrumented SDK 28 and 35 serially
+      - name: Fetch and verify instrumented SDK 27, 28 and 35 serially
         run: bash tools/ci_prefetch_robolectric_sdks.sh
 
       - name: Cache verified Robolectric SDKs
@@ -258,7 +258,7 @@ jobs:
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
-          key: awesomecast-robolectric-4.16.1-sdk28-sdk35-i7-v1
+          key: awesomecast-robolectric-4.16.1-sdk27-sdk28-sdk35-i7-v1
 
       - name: JVM tests, Robolectric, lint and test builds
         run: |
