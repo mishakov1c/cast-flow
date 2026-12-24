@@ -13,6 +13,9 @@ assert a("shell","getprop","ro.kernel.qemu").strip()==b"1"
 assert a("shell","getprop","ro.build.version.sdk").strip()==b"35"
 assert b"uid=2000(shell)" in a("shell","id")
 assert b"Enforcing" in a("shell","getenforce")
+# AOSP launcher initialization can briefly produce a system Quickstep ANR after boot.
+# Wait before starting the signed app; do not stop/disable launcher or change protection.
+time.sleep(40)
 a("install",str(root/"old.apk"))
 package=a("shell","dumpsys","package",pkg)
 assert b"versionName=1.0.0" in package and b"versionCode=19 " in package
@@ -45,7 +48,24 @@ def shot(name):
     data=a("exec-out","screencap","-p")
     assert data.startswith(b"\x89PNG")
     (proof/(name+".png")).write_bytes(data)
-home=wait("home","Настройки",description=True)
+home=None
+for attempt in range(4):
+    tree=dump("home")
+    if any(n.attrib.get("package")==pkg and n.attrib.get("content-desc")=="Настройки" for n in tree.iter("node")):
+        home=tree
+        break
+    is_system_anr=any(n.attrib.get("package")=="android" and n.attrib.get("text") in ("Quickstep isn't responding","Process system isn't responding") for n in tree.iter("node"))
+    if is_system_anr:
+        waits=[n for n in tree.iter("node") if n.attrib.get("package")=="android" and n.attrib.get("text")=="Wait"]
+        assert len(waits)==1, "Unexpected system launcher ANR UI"
+        x1,y1,x2,y2=map(int,re.findall("[0-9]+",waits[0].attrib["bounds"]))
+        a("shell","input","tap",str((x1+x2)//2),str((y1+y2)//2))
+        print("System Quickstep ANR during emulator boot; waiting for stock Android recovery",flush=True)
+        time.sleep(25)
+    a("shell","am","start","-W","-n",pkg+"/dev.mishakov.podcastprototype.MainActivity")
+    time.sleep(10)
+if home is None:
+    home=wait("home","Настройки",description=True)
 click(home,"Настройки")
 settings=wait("settings","Проверить обновления")
 click(settings,"Проверить обновления")

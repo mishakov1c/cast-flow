@@ -53,6 +53,7 @@ jobs:
           profile: pixel_6
           emulator-boot-timeout: 360
           disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 3072 -cores 2
           script: python3 tools/ci_verify_public_ac017_updater.py
       - name: Preserve public updater proof
         if: always()
