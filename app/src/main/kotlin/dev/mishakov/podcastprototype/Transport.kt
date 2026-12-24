@@ -101,7 +101,9 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
     internal fun feedWhile(value: String, active: () -> Boolean, networkAllowed: () -> Boolean): Podcast {
         val source = Link.https(value)
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(35)
-        val conn = open(source, -1L, end, canceled = { !active() || !networkAllowed() })
+        var permanentAlias: String? = null
+        val conn = open(source, -1L, end, canceled = { !active() || !networkAllowed() },
+            finalPermanentAlias = { permanentAlias = it })
         try {
             val status = conn.responseCode
             if (status != 200) throw response(status, false)
@@ -124,7 +126,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                 } catch (_: EOFException) {
                     throw Problem(Problem.XML)
                 }
-            }
+            }.also { it.confirmedRssAlias = permanentAlias }
         } finally {
             conn.disconnect()
         }
@@ -132,9 +134,11 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
 
     private fun open(
         value: String, offset: Long, deadline: Long,
-        download: Boolean = false, canceled: () -> Boolean = { false }, artwork: Boolean = false
+        download: Boolean = false, canceled: () -> Boolean = { false }, artwork: Boolean = false,
+        finalPermanentAlias: ((String?) -> Unit)? = null
     ): HttpURLConnection {
         var next = if (artwork) Link.artwork(value) else Link.https(value)
+        var permanent = true
         repeat(if (artwork) 4 else 6) {
             timeLeft(deadline)
             if (canceled()) throw InterruptedIOException()
@@ -157,10 +161,13 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                     conn.setRequestProperty("Accept", "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.1")
                     conn.setRequestProperty("Accept-Encoding", "gzip")
                 }
-                if (conn.responseCode !in redirects) {
+                val status = conn.responseCode
+                if (status !in redirects) {
                     keep = true
+                    finalPermanentAlias?.invoke(next.takeIf { permanent && it != value })
                     return conn
                 }
+                permanent = permanent && status in setOf(301, 308)
                 next = Link.redirected(next, conn.getHeaderField("Location"))
                 if (artwork) next = Link.artwork(next)
             } finally {

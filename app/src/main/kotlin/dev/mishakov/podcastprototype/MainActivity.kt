@@ -39,6 +39,9 @@ open class MainActivity : Activity(), Playback.Listener {
     internal lateinit var audio: PlaybackRuntime
         private set
     private lateinit var screen: Screen
+    internal lateinit var catalog: CatalogPanel
+    internal var catalogOpen = false
+        private set
     private lateinit var opml: OpmlUi
     internal lateinit var downloads: EpisodeDownloads
         private set
@@ -116,8 +119,10 @@ open class MainActivity : Activity(), Playback.Listener {
         transport = createTransport()
         artwork = ArtworkLoader(this, transport)
         downloads = EpisodeDownloads.get(this)
+        catalog = CatalogPanel(this, design, CatalogClient(java.io.File(cacheDir, "catalog-v1")), transport)
         screen = Screen(this, shell, design)
         screen.readUiState(state)
+        catalogOpen = state?.getBoolean("castflow-catalog") == true
         timeline = state?.getBoolean("castflow-timeline") == true
         offlineShelf = state?.getBoolean("castflow-offline") == true
         settingsOpen = state?.getBoolean("castflow-settings") == true
@@ -147,6 +152,7 @@ open class MainActivity : Activity(), Playback.Listener {
                         preview = current.shows[source]?.episodes?.firstOrNull { it.audio == audioUrl }
                     }
                     if (expanded || preview != null) screen.restoreDetails() else screen.restoreShelf()
+                    if (catalogOpen && channel == null) catalog.enter()
                 }
             } catch (_: RuntimeException) {
                 post { screen.storageError(::recreate) }
@@ -156,6 +162,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        out.putBoolean("castflow-catalog", catalogOpen)
         out.putBoolean("castflow-timeline", timeline)
         out.putBoolean("castflow-offline", offlineShelf)
         out.putBoolean("castflow-player", expanded)
@@ -216,6 +223,7 @@ open class MainActivity : Activity(), Playback.Listener {
         updateDialog?.close()
         playerSheet?.dismiss()
         artwork.close()
+        catalog.close()
         cancel()
         audio.unwatch(this)
         requests.shutdownNow()
@@ -249,12 +257,16 @@ open class MainActivity : Activity(), Playback.Listener {
                 settingsOpen = false
                 screen.restore()
             }
+            catalogOpen && channel == null && catalog.hasDetail -> {
+                catalog.closeDetail()
+                screen.restoreShelf()
+            }
             screen.closeSearch() -> return
             channel != null -> {
                 channel = null
                 screen.restore()
             }
-            timeline || offlineShelf -> section(false)
+            timeline || offlineShelf || catalogOpen -> section(false)
             else -> finish()
         }
     }
@@ -268,10 +280,65 @@ open class MainActivity : Activity(), Playback.Listener {
 
     fun downloaded() = openShelf(false, true)
 
+    internal fun openCatalog() {
+        if (!ready || fetching || saving) return
+        dismissKeyboard()
+        screen.rememberShelf()
+        if (!catalogOpen) catalog.enter() else if (catalog.hasDetail) catalog.closeDetail()
+        catalogOpen = true
+        timeline = false; offlineShelf = false; expanded = false; preview = null
+        adding = false; settingsOpen = false; channel = null
+        screen.restoreShelf()
+    }
+
+    internal fun rememberCatalogPosition() { screen.rememberShelf() }
+
+    internal fun catalogDetailChanged() {
+        if (catalogOpen && channel == null && !expanded && !settingsOpen) screen.show(0)
+    }
+
+    internal fun openCatalogExisting(source: String) {
+        if (!catalogOpen) return
+        library.shows[source]?.let(::details)
+    }
+
+    /** Serial database transaction, using the same canonical library as ordinary RSS subscriptions. */
+    internal fun saveCatalog(show: Podcast, existing: String?, confirmedAliases: Set<String>,
+                             complete: (String?, String?) -> Unit) {
+        if (saving || fetching) { complete(null, Problem.BUSY); return }
+        saving = true
+        disk.execute {
+            try {
+                val current = store.load()
+                val direct = current.sourceFor(show.source) ?: show.confirmedRssAlias?.let(current::sourceFor)
+                val found = direct ?: existing?.takeIf { current.shows.containsKey(it) }
+                val source = if (found != null) {
+                    for (alias in confirmedAliases) if (!store.rememberAlias(found, alias)) throw Problem(Problem.DUPLICATE)
+                    found
+                } else {
+                    if (existing != null) throw Problem("Подписка изменилась. Повторите проверку.")
+                    store.save(show, false)
+                    show.source
+                }
+                val updated = store.load()
+                audio.feedRevision++
+                post {
+                    saving = false
+                    replaceLibrary(updated)
+                    complete(source, null)
+                }
+            } catch (e: Exception) {
+                post { saving = false; complete(null, Problem.message(e, Problem.DB)) }
+            }
+        }
+    }
+
     private fun openShelf(feed: Boolean, offline: Boolean) {
         if (!ready || fetching || saving) return
         dismissKeyboard()
         screen.rememberShelf()
+        if (catalogOpen) catalog.leave()
+        catalogOpen = false
         timeline = feed
         offlineShelf = offline
         expanded = false
@@ -387,7 +454,7 @@ open class MainActivity : Activity(), Playback.Listener {
             screen.warning(Problem.LINK)
             return
         }
-        if (!refresh && library.shows.containsKey(address)) {
+        if (!refresh && library.sourceFor(address) != null) {
             screen.warning(Problem.DUPLICATE)
             return
         }

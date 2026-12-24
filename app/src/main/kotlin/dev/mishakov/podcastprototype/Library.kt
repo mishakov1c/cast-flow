@@ -16,6 +16,8 @@ class Library(context: Context) : SQLiteOpenHelper(
         @JvmField val feed = mutableListOf<Podcast.Episode>()
         val positions = linkedMapOf<Podcast.Episode, Int>()
         val listened = hashSetOf<String>()
+        internal val rssAliases = linkedMapOf<String, String>()
+        internal fun sourceFor(url: String): String? = url.takeIf { shows.containsKey(it) } ?: rssAliases[url]
         fun listenedTo(episode: Podcast.Episode) = episodeKey(episode) in listened
         @JvmField var last: Podcast.Episode? = null
 
@@ -47,6 +49,34 @@ class Library(context: Context) : SQLiteOpenHelper(
         db.execSQL("ALTER TABLE episodes ADD COLUMN page TEXT NOT NULL DEFAULT ''")
     }
 
+    // Additive extension compatible with the previous schema-6 binaries: old clients
+    // ignore this optional table; source and episode primary keys are never changed.
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS catalog_alias(url TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE)")
+    }
+
+    private fun sourceFor(db: SQLiteDatabase, url: String): String? {
+        db.rawQuery("SELECT url FROM podcasts WHERE url=?", arrayOf(url)).use { if (it.moveToFirst()) return it.getString(0) }
+        return db.rawQuery("SELECT source FROM catalog_alias WHERE url=?", arrayOf(url)).use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    }
+
+    /** Only call with a parsed public RSS and confirmed permanent redirect evidence. */
+    fun rememberAlias(source: String, alias: String): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (sourceFor(db, source) != source || sourceFor(db, alias)?.let { it != source } == true) return false
+            if (source != alias) db.insertWithOnConflict("catalog_alias", null, ContentValues().apply {
+                put("url", alias); put("source", source)
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+            db.setTransactionSuccessful()
+            return true
+        } finally { db.endTransaction() }
+    }
+
     fun load(): State {
         val db = readableDatabase
         val state = State()
@@ -76,6 +106,12 @@ class Library(context: Context) : SQLiteOpenHelper(
                 state.feed.addAll(entries)
             }
         }
+        // A downgraded schema-6 client can read our existing data, and any alias
+        // table exists only after this version opens the database.
+        db.rawQuery("SELECT url,source FROM catalog_alias", null).use { aliases ->
+            while (aliases.moveToNext()) if (state.shows.containsKey(aliases.getString(1)))
+                state.rssAliases[aliases.getString(0)] = aliases.getString(1)
+        }
         state.feed.sortByDescending { it.published }
         return state
     }
@@ -98,7 +134,8 @@ class Library(context: Context) : SQLiteOpenHelper(
                 }
             }
             val exists = db.rawQuery("SELECT 1 FROM podcasts WHERE url=?", where).use { it.moveToFirst() }
-            if (exists && !refresh) throw Problem(Problem.DUPLICATE)
+            if (!refresh && (exists || sourceFor(db, show.source) != null ||
+                    show.confirmedRssAlias?.let { sourceFor(db, it) != null } == true)) throw Problem(Problem.DUPLICATE)
             if (!exists && refresh) throw Problem("Подписка больше не доступна.")
             if (show.episodes.isEmpty()) throw Problem(Problem.EMPTY)
             val row = ContentValues().apply {
@@ -136,6 +173,13 @@ class Library(context: Context) : SQLiteOpenHelper(
                 row.put("artwork", Link.artworkOrEmpty(episode.artwork))
                 row.put("page", EpisodeShare.publicLink(episode.page))
                 db.insertOrThrow("episodes", null, row)
+            }
+            show.confirmedRssAlias?.let { alias ->
+                // A refresh must not rewrite identities or join previously separate subscriptions.
+                if (sourceFor(db, alias)?.let { it == show.source } != false)
+                    db.insertWithOnConflict("catalog_alias", null, ContentValues().apply {
+                        put("url", alias); put("source", show.source)
+                    }, SQLiteDatabase.CONFLICT_IGNORE)
             }
             db.setTransactionSuccessful()
         } finally {

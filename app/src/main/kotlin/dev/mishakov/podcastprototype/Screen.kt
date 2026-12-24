@@ -102,6 +102,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         from?.getStringArrayList("compact-episode-sort")?.let(episodeAscending::addAll)
     }
     private fun routeKey() = app.channel ?: when {
+        app.catalogOpen -> "catalog"
         app.offlineShelf -> "downloads"
         app.timeline -> "feed"
         else -> "subscriptions"
@@ -246,6 +247,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun show(y: Int) {
+        app.catalog.detach()
         if (!app.offlineShelf || app.expanded || app.settingsOpen) arrangingDownloads = false
         search = null
         filterRows = null
@@ -291,6 +293,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             preview != null -> header("Выпуск", "back")
             app.settingsOpen -> header("Настройки", "back")
             current != null -> header(null, "back", current)
+            app.catalogOpen -> app.catalog.toolbar(shell)
             else -> header(when {
                 app.offlineShelf -> "Загрузки"
                 app.timeline -> "Лента"
@@ -324,6 +327,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                     details(current)
                     searchEpisodes(current.episodes, false)
                 }
+                app.catalogOpen -> app.catalog.attach(body, { clearVisibleCovers(); rowCovers.clear() },
+                    { art, url -> rowCover(art, "", url, true) }, { queueCovers() })
                 app.offlineShelf -> {
                     val stored = app.library.feed.filter { app.downloads.view(it).mode != TransferMode.NONE }
                     val count = stored.count { app.downloads.view(it).mode == TransferMode.READY }
@@ -1002,16 +1007,16 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         // With large text give each tab its label width first, then share the remaining space.
         val largeText = app.resources.configuration.fontScale > 1.3f
         d.pad(nav, if (largeText) 2 else 10, 2)
-        val labels = arrayOf("Подписки", "Лента", "Загрузки")
-        val glyphs = arrayOf("subscriptions", "feed", "download")
-        val selected = if (app.offlineShelf) 2 else if (app.timeline) 1 else 0
+        val labels = arrayOf("Подписки", "Лента", "Загрузки", "Каталог")
+        val glyphs = arrayOf("subscriptions", "feed", "download", "search")
+        val selected = if (app.catalogOpen) 3 else if (app.offlineShelf) 2 else if (app.timeline) 1 else 0
         for (i in labels.indices) {
             val active = i == selected
             val name = labels[i]
-            val tab = d.add(nav, d.box(false), if (largeText) AUTO else 0, AUTO, 1f)
+            val tab = d.add(nav, d.box(false), 0, AUTO, 1f)
             tab.minimumWidth = d.dp(48)
             d.tap(tab, Color.TRANSPARENT, 22, name) {
-                if (i == 2) app.downloaded() else app.section(i == 1)
+                when (i) { 3 -> app.openCatalog(); 2 -> app.downloaded(); else -> app.section(i == 1) }
             }
             tab.gravity = Gravity.CENTER
             tab.isSelected = active
@@ -1019,7 +1024,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val icon = d.add(tab, d.symbol(glyphs[i], color), 44, 25)
             if (active) icon.background = d.rounded(d.tint, 12)
             d.gap(tab, 3)
-            d.add(tab, d.label(name, 13, color, active), AUTO, AUTO)
+            d.add(tab, d.label(name, if (app.resources.configuration.screenWidthDp < 360 || largeText) 11 else 13, color, active).apply {
+                gravity = Gravity.CENTER; maxLines = 2
+            }, ALL, AUTO)
         }
     }
 

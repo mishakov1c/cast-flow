@@ -14,6 +14,10 @@ class Podcast(
     // The in-place upgrade probe runs this constructor in the historical APK.
     constructor(source: String, title: String, items: List<Episode>) : this(source, title, items, "")
 
+    /** Set only by Transport after parsing a valid RSS through exclusively permanent redirects. */
+    internal var confirmedRssAlias: String? = null
+        set(value) { field = value?.takeIf { it != source } }
+
     @JvmField val episodes: List<Episode> = Collections.unmodifiableList(ArrayList(items))
 
     // Identity is scoped to a feed even when two feeds point to the same file.

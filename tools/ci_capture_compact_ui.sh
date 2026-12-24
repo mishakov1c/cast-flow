@@ -30,4 +30,12 @@ for mode in narrow wide; do
   for shot in downloads-sort podcast-search feed-search episode-menu episode-details full-player player-description player-speed; do
     test -n "$(find "$dest/$mode" -name "$mode-*-$shot.png" -size +0c -print -quit)"
   done
+  adb shell pm clear "$pkg" | grep -F Success
+  adb shell am instrument -w -e compactVariant "$variant" -e class dev.mishakov.podcastprototype.CatalogDeviceScreenshots "$runner" | tee "$dest/$mode-catalog.txt"
+  grep -F 'OK (1 test)' "$dest/$mode-catalog.txt"
+  adb pull "/sdcard/Android/data/$pkg/files/castflow-catalog-screens/" "$dest/$mode/catalog"
+  test "$(find "$dest/$mode/catalog" -name "$mode-*.png" | wc -l)" -eq 10
+  for shot in popular-subscription countries category search detail subscribed-detail subscribed-search empty error cache-stale; do
+    test -n "$(find "$dest/$mode/catalog" -name "$mode-*-$shot.png" -size +0c -print -quit)"
+  done
 done
