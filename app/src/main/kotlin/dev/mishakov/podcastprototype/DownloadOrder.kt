@@ -4,11 +4,19 @@ package dev.mishakov.podcastprototype
 import android.content.Context
 import org.json.JSONArray
 
-/** Presentation/play-next order for completed files; unrelated to EpisodeDownloads' task queue. */
+/** One persisted presentation/play-next order for completed files, independent of the transfer queue. */
 internal class DownloadOrder(context: Context) {
+    enum class Mode(val label: String) {
+        OLDEST("Сначала старые"), NEWEST("Сначала новые"), MANUAL("Вручную")
+    }
+
     private val preferences = context.applicationContext.getSharedPreferences("download-order", Context.MODE_PRIVATE)
     private val id = Regex("[0-9a-f]{64}")
     @Volatile private var ranks: List<String> = read()
+    @Volatile var mode: Mode = runCatching {
+        Mode.valueOf(preferences.getString("mode", Mode.OLDEST.name) ?: Mode.OLDEST.name)
+    }.getOrDefault(Mode.OLDEST)
+        private set
 
     private fun read(): List<String> = runCatching {
         val json = JSONArray(preferences.getString("ids", "[]") ?: "[]")
@@ -16,13 +24,30 @@ internal class DownloadOrder(context: Context) {
         List(json.length()) { json.getString(it) }.also { require(it.all(id::matches)) }.distinct()
     }.getOrDefault(emptyList())
 
-    fun ordered(ready: List<Podcast.Episode>): List<Podcast.Episode> {
+    /** Absent dates always follow dated releases; equal dates have a deterministic episode-identity tie-break. */
+    fun ordered(ready: List<Podcast.Episode>): List<Podcast.Episode> = when (mode) {
+        Mode.OLDEST -> ready.sortedWith(compareBy<Podcast.Episode>({ it.published <= 0 }, { it.published.coerceAtLeast(0) }, ::episodeKey))
+        Mode.NEWEST -> ready.sortedWith(compareBy<Podcast.Episode> { it.published <= 0 }
+            .thenByDescending { it.published.coerceAtLeast(0) }.thenBy(::episodeKey))
+        Mode.MANUAL -> manual(ready)
+    }
+
+    private fun manual(ready: List<Podcast.Episode>): List<Podcast.Episode> {
         val rank = ranks.withIndex().associate { it.value to it.index }
-        return ready.sortedBy { rank[episodeKey(it)] ?: Int.MAX_VALUE } // Original presentation order for new files.
+        return ready.sortedBy { rank[episodeKey(it)] ?: Int.MAX_VALUE } // Preserve existing manual order.
+    }
+
+    /** Change only presentation mode. The durable manual ranks are never rewritten by date sorting. */
+    fun changeMode(value: Mode): Boolean {
+        if (mode == value) return true
+        if (!preferences.edit().putString("mode", value.name).commit()) return false
+        mode = value
+        return true
     }
 
     fun move(ready: List<Podcast.Episode>, source: String, target: String): List<String>? {
-        val keys = ordered(ready).map(::episodeKey).distinct().toMutableList()
+        if (mode != Mode.MANUAL) return null
+        val keys = manual(ready).map(::episodeKey).distinct().toMutableList()
         val from = keys.indexOf(source)
         val to = keys.indexOf(target)
         if (from < 0 || to < 0 || from == to || keys.size > LIMIT) return null
@@ -31,10 +56,11 @@ internal class DownloadOrder(context: Context) {
         return (ranks.filterNot(current::contains) + keys).takeIf { it.size <= LIMIT }
     }
 
-    fun adjacent(ready: List<Podcast.Episode>, current: Podcast.Episode): Podcast.Episode? {
+    fun adjacent(ready: List<Podcast.Episode>, current: Podcast.Episode,
+                 listened: (Podcast.Episode) -> Boolean = { false }): Podcast.Episode? {
         val ordered = ordered(ready)
         val index = ordered.indexOfFirst { it.same(current) }
-        return if (index < 0) null else ordered.getOrNull(index + 1)
+        return if (index < 0) null else ordered.asSequence().drop(index + 1).firstOrNull { !listened(it) }
     }
 
     /** The caller uses the shared disk executor. Publish the in-memory order only after durable commit. */

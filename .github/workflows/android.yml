@@ -111,7 +111,7 @@ jobs:
                       'networkPlaybackSurvivesHomeSleepAndSystemControls',
                       'offlinePlaybackSurvivesDestroyedActivityAtSelectedSpeed',
                       'largeCompressedRssUsesAndroidSaxAndDoesNotOpenEnclosures',
-                      'followsPersistedDownloadOrderAndMarksOnlyFinishedItems',
+                      'followsPersistedDownloadOrderAndMarksOnlyFinishedItems', 'oldestContinuesOfflineAcrossScreenOffSkippingListenedAndMissingThenStopsAtEnd',
                       'anUnavailableAutoNextFileNeverStartsNetwork'}
           assert expected <= found, found
           print('PASS Android API 35:', ', '.join(sorted(found)))
@@ -271,7 +271,7 @@ jobs:
           root = pathlib.Path('app/build')
           required = {'ApkUpdateTest': 7, 'UpdateCheckTest': 10, 'FeedRefreshTest': 5, 'TransportTest': 9, 'EpisodeArtworkUiTest': 4, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
                       'LibraryTest': 1, 'PrototypeCompatibilityTest': 6, 'EpisodeDescriptionTest': 4,
-                      'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2, 'CastflowScreenshotsTest': 13, 'DownloadOrderTest': 2, 'OpmlTest': 5,
+                      'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2, 'CastflowScreenshotsTest': 13, 'DownloadOrderTest': 4, 'OpmlTest': 5,
                       'OpmlLibraryTest': 2, 'OpmlUiTest': 1}
           passed = {}
           for result in sorted((root / 'test-results/testDebugUnitTest').rglob('TEST-*.xml')):

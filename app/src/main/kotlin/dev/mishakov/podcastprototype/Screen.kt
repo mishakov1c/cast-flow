@@ -327,10 +327,32 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 app.offlineShelf -> {
                     val stored = app.library.feed.filter { app.downloads.view(it).mode != TransferMode.NONE }
                     val count = stored.count { app.downloads.view(it).mode == TransferMode.READY }
-                    if (count < 2) arrangingDownloads = false
+                    val mode = app.audio.order.mode
+                    if (count < 2 || mode != DownloadOrder.Mode.MANUAL) arrangingDownloads = false
                     val summary = d.line(body, d.box(true))
                     d.add(summary, d.label("Скачанные выпуски · $count", 14, d.muted, true), 0, AUTO, 1f)
-                    if (count >= 2) {
+                    val sort = d.add(summary, d.box(true), AUTO, 48)
+                    val glyph = when (mode) {
+                        DownloadOrder.Mode.OLDEST -> "ascending"
+                        DownloadOrder.Mode.NEWEST -> "descending"
+                        DownloadOrder.Mode.MANUAL -> "reorder"
+                    }
+                    d.add(sort, d.symbol(glyph, d.accent), 24, 24)
+                        .importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    if (app.resources.configuration.fontScale <= 1.2f &&
+                        (mode != DownloadOrder.Mode.MANUAL || app.resources.configuration.screenWidthDp >= 360)) {
+                        d.gap(sort, 4)
+                        d.add(sort, d.label(mode.label, 13, d.accent, true), AUTO, AUTO)
+                            .importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    }
+                    d.pad(sort, 6, 0)
+                    d.tap(sort, Color.TRANSPARENT, 8, "Сортировка загрузок. ${mode.label}") {
+                        app.chooseDownloadOrder {
+                            arrangingDownloads = false
+                            show(0)
+                        }
+                    }
+                    if (count >= 2 && mode == DownloadOrder.Mode.MANUAL) {
                         val icon = if (arrangingDownloads) "downloaded" else "reorder"
                         val description = if (arrangingDownloads) "Завершить перестановку" else "Изменить порядок загрузок"
                         d.add(summary, d.action(icon, description, d.accent, Color.TRANSPARENT) {
@@ -819,16 +841,16 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     } ?: "Дата не указана"
 
     // Keep duration and status together in both the feed and the podcast's episode list.
-    private fun episodeMetadata(day: String, duration: String, marker: Design.Symbol): LinearLayout {
+    private fun episodeMetadata(day: String, duration: String, marker: Design.Symbol, ink: Int): LinearLayout {
         val tail = d.box(true)
         val text = duration.ifEmpty { day }
-        if (text.isNotEmpty()) d.add(tail, d.label(text, 13, d.muted), AUTO, AUTO, 1f)
+        if (text.isNotEmpty()) d.add(tail, d.label(text, 13, ink), AUTO, AUTO, 1f)
         d.add(tail, marker, 18, 18)
         if (text.isNotEmpty()) (marker.layoutParams as LinearLayout.LayoutParams).marginStart = d.dp(6)
         if (day.isEmpty() || duration.isEmpty()) return tail
 
-        val stamp = d.label(day, 13, d.muted)
-        val dot = d.label("  ·  ", 13, d.muted)
+        val stamp = d.label(day, 13, ink)
+        val dot = d.label("  ·  ", 13, ink)
         dot.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         return object : LinearLayout(app) {
             init {
@@ -889,12 +911,18 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 d.gap(row, 7)
             }
             val labels = d.add(row, d.box(false), 0, AUTO, 1f)
+            val listened = app.library.listenedTo(ep)
+            val metaInk = if (listened) d.listenedInk else d.muted
             if (showPodcast) {
-                d.line(labels, d.title(ep.show, 13, d.accent, 1))
+                d.line(labels, d.title(ep.show, 13, if (listened) d.listenedInk else d.accent, 1))
                 d.gap(labels, 4)
             }
-            val listened = app.library.listenedTo(ep)
-            d.line(labels, d.title(ep.title, 16, if (listened) d.muted else d.text, 3))
+            val title = d.line(labels, d.title(ep.title, 16, if (listened) d.listenedInk else d.text, 3))
+            // The visual status is color-only; screen readers still hear the listened state.
+            if (listened) {
+                if (android.os.Build.VERSION.SDK_INT >= 30) title.stateDescription = "Прослушано"
+                else title.contentDescription = ep.title + ", Прослушано"
+            }
             val day = if (ep.published == 0L) "" else
                 date.format(Instant.ofEpochMilli(ep.published).atZone(ZoneId.systemDefault()))
             val length = if (ep.seconds <= 0) "" else PlayerPanel.clock(ep.seconds * 1000)
@@ -902,16 +930,12 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val marker = if (!downloaded) d.symbol("available", d.downloadInk) else null
             if (marker != null) {
                 d.gap(labels, 5)
-                d.add(labels, episodeMetadata(day, length, marker), AUTO, AUTO)
+                d.add(labels, episodeMetadata(day, length, marker, metaInk), AUTO, AUTO)
             } else if (meta.isNotEmpty()) {
                 d.gap(labels, 5)
-                d.line(labels, d.label(meta, 13, d.muted))
+                d.line(labels, d.label(meta, 13, metaInk))
             }
-            if (listened) {
-                d.gap(labels, 4)
-                d.line(labels, d.label("Прослушано", 13, d.muted))
-            }
-            val status = d.line(labels, d.label("", 13, d.muted))
+            val status = d.line(labels, d.label("", 13, metaInk))
             status.setPadding(0, d.dp(2), 0, 0)
             status.tag = marker
             transfers[episodeKey(ep)] = ep to status
@@ -1042,7 +1066,11 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             }
             button.set(icon, if (text.isBlank()) "Загрузка выпуска" else "Загрузка выпуска. $text")
         }
-        label.setTextColor(if (status.mode == TransferMode.FAILED) d.error else d.muted)
+        label.setTextColor(when {
+            playerDownload == null && app.library.listenedTo(episode) -> d.listenedInk
+            status.mode == TransferMode.FAILED -> d.error
+            else -> d.muted
+        })
         label.text = text
         label.visibility = if (text.isEmpty() || (playerDownload != null && status.mode == TransferMode.READY))
             View.GONE else View.VISIBLE

@@ -515,8 +515,28 @@ open class MainActivity : Activity(), Playback.Listener {
         return audio.order.ordered(ready) + items.filter { episodeKey(it) !in present }
     }
 
-    internal fun reorderDownloads(from: String, to: String) {
+    internal fun chooseDownloadOrder(changed: () -> Unit) {
         if (!visible || !ready || saving || !offlineShelf) return
+        val modes = DownloadOrder.Mode.entries
+        AlertDialog.Builder(this).setTitle("Сортировка загрузок")
+            .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(audio.order.mode)) { dialog, index ->
+                dialog.dismiss()
+                val mode = modes[index]
+                if (mode == audio.order.mode) return@setSingleChoiceItems
+                saving = true
+                disk.execute {
+                    val stored = runCatching { audio.order.changeMode(mode) }.getOrDefault(false)
+                    post {
+                        saving = false
+                        if (stored) changed()
+                        else toast("Не удалось сохранить сортировку загрузок.")
+                    }
+                }
+            }.setNegativeButton("Отмена", null).show()
+    }
+
+    internal fun reorderDownloads(from: String, to: String) {
+        if (!visible || !ready || saving || !offlineShelf || audio.order.mode != DownloadOrder.Mode.MANUAL) return
         val next = audio.order.move(audio.readyDownloads(library.feed), from, to) ?: return
         saving = true
         disk.execute {
@@ -530,7 +550,7 @@ open class MainActivity : Activity(), Playback.Listener {
     }
 
     internal fun chooseDownloadPosition(episode: Podcast.Episode) {
-        if (!visible || saving || !offlineShelf) return
+        if (!visible || saving || !offlineShelf || audio.order.mode != DownloadOrder.Mode.MANUAL) return
         val ordered = audio.order.ordered(audio.readyDownloads(library.feed))
         val position = ordered.indexOfFirst { it.same(episode) }
         if (position < 0 || ordered.size < 2) return
@@ -544,7 +564,12 @@ open class MainActivity : Activity(), Playback.Listener {
 
 
     internal fun togglePlayback() {
-        if (visible && ready && !saving) audio.toggle(transport, ::requestPlaybackService)
+        if (visible && ready && !saving) {
+            // A restored or paused downloaded item can be resumed directly from the mini-player on this shelf.
+            if (offlineShelf && !audio.pending && !audio.playingOrLoading &&
+                player.episode?.let { downloads.offline(it) != null } == true) audio.setOrigin(true)
+            audio.toggle(transport, ::requestPlaybackService)
+        }
     }
 
     internal fun seekPlayback(positionMs: Long) { audio.seek(positionMs) }
@@ -598,7 +623,7 @@ open class MainActivity : Activity(), Playback.Listener {
         action("share", EpisodeShare.LABEL) { shareEpisode(episode) }
         val listened = library.listenedTo(episode)
         action(if (listened) "refresh" else "downloaded",
-            if (listened) "Отметить новым" else "Отметить прослушанным") {
+            if (listened) "Отметить непрослушанным" else "Отметить прослушанным") {
             audio.markListened(episode, !listened)
         }
         dialog.setContentView(ScrollView(this).apply {

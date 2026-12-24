@@ -21,6 +21,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -79,6 +80,8 @@ class CompactUiDeviceScreenshots {
             assertTrue(db.markListened(seeded[1], true))
             val latest = db.load().shows.getValue(sources.first()).episodes.maxBy { it.published }
             assertTrue(db.markListened(latest, true))
+            val latestPodcast = db.load().shows.getValue(sources.last()).episodes.maxBy { it.published }
+            assertTrue(db.markListened(latestPodcast, true))
         }
         val wav = ByteBuffer.allocate(44 + 8000 * 90 * 2).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt(capacity() - 8); put("WAVEfmt ".toByteArray())
@@ -154,6 +157,22 @@ class CompactUiDeviceScreenshots {
                         assertTrue(app.timeline || app.channel != null)
                     }
                 }
+                fun verifyListenedRows(app: MainActivity) {
+                    val palette = Design(app)
+                    val labels = views(app.window.decorView).filterIsInstance<TextView>().toList()
+                    val listened = labels.filter { it.stateDescription == "Прослушано" }
+                    assertTrue("Listened fixture must be visible as a real row", listened.isNotEmpty())
+                    assertFalse(labels.any { it.text == "Прослушано" })
+                    val foreground = android.graphics.Color.luminance(palette.listenedInk)
+                    val background = android.graphics.Color.luminance(palette.bg)
+                    val contrast = (maxOf(foreground, background) + 0.05f) / (minOf(foreground, background) + 0.05f)
+                    assertTrue("Listened text must retain 4.5:1 contrast", contrast >= 4.5f)
+                    for (title in listened) {
+                        assertTrue(views(title.parent as View).filterIsInstance<TextView>()
+                            .filter { it.text.isNotEmpty() }.all { it.currentTextColor == palette.listenedInk })
+                    }
+                }
+                scenario.onActivity { verifyListenedRows(it) }
                 shot(prefix, "podcast")
                 verifySearch("podcast-search")
                 scenario.onActivity { app ->
@@ -168,9 +187,23 @@ class CompactUiDeviceScreenshots {
                     assertTrue(app.channel == null)
                     click(app, "Лента")
                 }
+                scenario.onActivity { verifyListenedRows(it) }
                 shot(prefix, "feed")
                 verifySearch("feed-search")
                 scenario.onActivity { click(it, "Загрузки") }
+                probe.waitForIdleSync()
+                scenario.onActivity { app ->
+                    verifyListenedRows(app)
+                    val sorter = views(app.window.decorView).first {
+                        it.contentDescription == "Сортировка загрузок. Сначала старые"
+                    }
+                    val bounds = Rect()
+                    assertTrue(sorter.getGlobalVisibleRect(bounds) && bounds.width() == sorter.width &&
+                        bounds.height() == sorter.height && bounds.height() >= 48)
+                    assertTrue(sorter.performClick())
+                }
+                shot(prefix, "downloads-sort")
+                probe.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                 probe.waitForIdleSync()
                 val coverBounds = Rect()
                 var previous: Podcast.Episode? = null

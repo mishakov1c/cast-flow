@@ -40,6 +40,8 @@ class Design(private val context: Context) {
     val panel = if (dark) 0xFF282735.toInt() else 0xFFF1EEFA.toInt()
     val text = if (dark) 0xFFF6F4FC.toInt() else 0xFF1E1C2A.toInt()
     val muted = if (dark) 0xFFB8B8CC.toInt() else 0xFF615F74.toInt()
+    // Strongly subdued but >= 4.5:1 against both list backgrounds.
+    val listenedInk = if (dark) 0xFF7D7C8E.toInt() else 0xFF716F7F.toInt()
     val tint = if (dark) 0xFF363053.toInt() else 0xFFEBE7FF.toInt()
     val buttonText = if (dark) 0xFF25195C.toInt() else Color.WHITE
     val outline = if (dark) 0xFF403E4D.toInt() else 0xFFDEDBEA.toInt()

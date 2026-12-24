@@ -97,22 +97,34 @@ internal class PlaybackRuntime private constructor(private val context: Context)
         items.filter { downloads.offline(it) != null }
 
     fun setOrigin(downloaded: Boolean) {
+        rememberOrigin(player.episode, downloaded)
+        localOnly = downloaded
+    }
+
+    private fun rememberOrigin(episode: Podcast.Episode?, downloaded: Boolean) {
         followsDownloads = downloaded
-        localOnly = false
+        val editor = preferences.edit()
+        if (downloaded && episode != null) editor.putString("downloads-origin", episodeKey(episode))
+        else editor.remove("downloads-origin")
+        editor.apply()
     }
     fun unwatch(listener: Playback.Listener) { watchers.remove(listener) }
 
     fun restore(state: Library.State) {
         if (restored) return
         restored = true
-        if (player.episode == null) state.last?.let { select(it, state.position(it)) }
+        if (player.episode == null) state.last?.let {
+            val downloaded = preferences.getString("downloads-origin", "") == episodeKey(it) &&
+                downloads.offline(it) != null
+            select(it, state.position(it), downloaded = downloaded)
+        }
     }
 
     fun select(episode: Podcast.Episode?, offset: Int, downloaded: Boolean = false, offlineOnly: Boolean = false) {
         restored = true
         request = null
-        followsDownloads = downloaded
-        localOnly = offlineOnly
+        rememberOrigin(episode, downloaded)
+        localOnly = downloaded || offlineOnly
         selection = UUID.randomUUID().toString()
         player.select(episode, offset)
     }
@@ -185,7 +197,7 @@ internal class PlaybackRuntime private constructor(private val context: Context)
     private fun completed(episode: Podcast.Episode): Boolean {
         markListened(episode, true)
         if (!followsDownloads || request != null || service?.mayContinue() != true) return false
-        val next = order.adjacent(readyDownloads(library.feed), episode) ?: return false
+        val next = order.adjacent(readyDownloads(library.feed), episode, library::listenedTo) ?: return false
         // Keep this already foreground session alive across EOF. Never request
         // a new service or a network source for a following downloaded item.
         advancing = true
@@ -219,6 +231,9 @@ internal class PlaybackRuntime private constructor(private val context: Context)
     }
 
     override fun save(episode: Podcast.Episode, positionMs: Int) {
+        // The service can outlive every Activity; keep the runtime snapshot up-to-date independently.
+        library.positions.entries.removeIf { it.key.same(episode) }
+        if (positionMs > 0) library.positions[episode] = positionMs
         watchers.keys.toList().forEach { it.save(episode, positionMs) }
         disk.execute {
             // No provider details, URLs or exceptions go to logs.

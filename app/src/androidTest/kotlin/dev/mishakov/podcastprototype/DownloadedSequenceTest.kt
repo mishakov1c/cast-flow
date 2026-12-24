@@ -2,6 +2,9 @@
 package dev.mishakov.podcastprototype
 
 import android.os.SystemClock
+import android.os.ParcelFileDescriptor
+import android.os.PowerManager
+import androidx.lifecycle.Lifecycle
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -61,7 +64,7 @@ class DownloadedSequenceTest {
     private fun clickMenuLabel(label: String): Boolean {
         val tree = instrument.uiAutomation.rootInActiveWindow ?: return false
         for (match in tree.findAccessibilityNodeInfosByText(label)) {
-            if (match.text?.toString() != label) continue
+            if (match.text?.toString() != label && match.contentDescription?.toString() != label) continue
             var node: AccessibilityNodeInfo? = match
             while (node != null) {
                 if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
@@ -71,6 +74,110 @@ class DownloadedSequenceTest {
         return false
     }
 
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(instrument.uiAutomation.executeShellCommand(command)).use {
+            it.bufferedReader().readText()
+        }
+
+    @Test fun oldestContinuesOfflineAcrossScreenOffSkippingListenedAndMissingThenStopsAtEnd() {
+        assertEquals("1", shell("getprop ro.kernel.qemu").trim())
+        val (newest, middle, oldest) = items
+        val missing = Podcast.Episode(feed, newest.show, "Missing data",
+            "https://example.invalid/order-missing.wav", 4, middle.published, "")
+        val downloads = EpisodeDownloads.get(context)
+        val pcm = wav()
+        val hitCount = AtomicInteger()
+        val allItems = items + missing
+        val transfer = Transport(Transport.Connector { url ->
+            check(allItems.any { it.audio == url.toString() })
+            hitCount.incrementAndGet()
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "audio/wav"
+                override fun getContentLengthLong() = pcm.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(pcm)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        Library(context).use {
+            it.save(Podcast(feed, newest.show, allItems), false)
+            assertTrue(it.markListened(middle, true))
+        }
+        try {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun state(predicate: (MainActivity) -> Boolean): Boolean {
+                    var result = false
+                    scenario.onActivity { result = predicate(it) }
+                    return result
+                }
+                fun runtime(predicate: (PlaybackRuntime) -> Boolean): Boolean {
+                    var result = false
+                    instrument.runOnMainSync { result = predicate(PlaybackRuntime.get(context)) }
+                    return result
+                }
+                waitFor("Fixture library did not open") { state { it.ready } }
+                scenario.onActivity { app ->
+                    app.player.setSpeed(10)
+                    allItems.forEach { app.requestDownload(it, transfer) }
+                }
+                waitFor("Four local files were not downloaded") { allItems.all { downloads.offline(it) != null } }
+                // Remove an episode after it was downloaded; it must never be streamed by the queue.
+                downloads.delete(missing)
+                waitFor("Removed file still available") { downloads.offline(missing) == null }
+                assertEquals(4, hitCount.get())
+                scenario.onActivity { app ->
+                    assertEquals(DownloadOrder.Mode.OLDEST, app.audio.order.mode)
+                    app.downloaded()
+                    val root = app.window.decorView
+                    val row = views(root).first { it.contentDescription == "Удалить скачанное: " + oldest.title }.parent as View
+                    assertTrue(row.performClick())
+                    assertTrue(views(root).first { it.contentDescription == "Воспроизвести: " + oldest.title }.performClick())
+                    app.goBack()
+                }
+                waitFor("Oldest download did not start") {
+                    state { oldest.same(it.player.episode) && it.player.playing && it.player.position > 120 }
+                }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                shell("input keyevent KEYCODE_SLEEP")
+                val power = context.getSystemService(PowerManager::class.java)
+                waitFor("Emulator screen did not turn off") { !power.isInteractive }
+                waitFor("Background EOF did not skip listened and missing files to the next unlistened download") {
+                    runtime { newest.same(it.player.episode) && it.player.playing && it.player.position > 120 }
+                }
+                assertFalse(power.isInteractive)
+                waitFor("The final item did not finish and stop without wrapping") {
+                    runtime { newest.same(it.player.episode) && !it.playingOrLoading && !it.pending }
+                }
+                waitFor("EOF markers were not persisted") {
+                    Library(context).use {
+                        val saved = it.load()
+                        saved.listenedTo(oldest) && saved.listenedTo(middle) && saved.listenedTo(newest) &&
+                            !saved.listenedTo(missing)
+                    }
+                }
+                assertEquals("Offline transitions must not request new downloads", 4, hitCount.get())
+            }
+        } finally {
+            shell("input keyevent KEYCODE_WAKEUP")
+            shell("wm dismiss-keyguard")
+            val flushed = CountDownLatch(1)
+            instrument.runOnMainSync {
+                PlaybackRuntime.get(context).apply {
+                    select(null, 0)
+                    disk.execute {
+                        allItems.forEach { order.forget(it) }
+                        order.changeMode(DownloadOrder.Mode.OLDEST)
+                        flushed.countDown()
+                    }
+                }
+            }
+            assertTrue(flushed.await(8, TimeUnit.SECONDS))
+            allItems.forEach(downloads::delete)
+            Library(context).use { it.remove(feed) }
+        }
+    }
     @Test fun followsPersistedDownloadOrderAndMarksOnlyFinishedItems() {
         assertTrue(context.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
         val downloads = EpisodeDownloads.get(context)
@@ -112,6 +219,15 @@ class DownloadedSequenceTest {
                     app.downloaded()
                     val root = requireNotNull(app.findViewById<View>(android.R.id.content))
                     assertTrue(views(root).none { it.contentDescription?.startsWith("Порядок загрузки: ") == true })
+                    assertTrue(views(root).first { it.contentDescription == "Сортировка загрузок. Сначала старые" }.performClick())
+                }
+                waitFor("Manual sort mode was not available") { clickMenuLabel("Вручную") }
+                waitFor("Manual sort mode was not persisted") { DownloadOrder(context).mode == DownloadOrder.Mode.MANUAL }
+                waitFor("Manual reorder UI did not appear") {
+                    state { app -> views(app.window.decorView).any { it.contentDescription == "Изменить порядок загрузок" } }
+                }
+                scenario.onActivity { app ->
+                    val root = requireNotNull(app.findViewById<View>(android.R.id.content))
                     assertTrue(views(root).first { it.contentDescription == "Изменить порядок загрузок" }.performClick())
                     assertTrue(views(root).none { it.contentDescription?.startsWith("Удалить скачанное: ") == true })
                     val reorder = views(root).first { it.contentDescription == "Порядок загрузки: " + b.title }
@@ -121,6 +237,22 @@ class DownloadedSequenceTest {
                 }
                 waitFor("Accessible download movement was not available") { clickMenuLabel("Выше") }
                 waitFor("Reorder was not stored on disk") { DownloadOrder(context).ordered(items) == listOf(b, a, c) }
+
+                // Switching date modes must leave saved manual ranks intact.
+                fun changeSort(previous: String, next: DownloadOrder.Mode) {
+                    scenario.onActivity { app ->
+                        val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                        assertTrue(views(root).first { it.contentDescription == "Сортировка загрузок. " + previous }.performClick())
+                    }
+                    waitFor("Sort menu did not offer " + next.label) { clickMenuLabel(next.label) }
+                    waitFor("Sort mode was not stored") { DownloadOrder(context).mode == next }
+                    waitFor("Sort mode was not reflected in the UI") {
+                        state { app -> views(app.window.decorView).any { it.contentDescription == "Сортировка загрузок. " + next.label } }
+                    }
+                }
+                changeSort("Вручную", DownloadOrder.Mode.NEWEST)
+                changeSort("Сначала новые", DownloadOrder.Mode.OLDEST)
+                changeSort("Сначала старые", DownloadOrder.Mode.MANUAL)
 
                 scenario.recreate()
                 waitFor("The recreated app did not read the order") { state { it.ready } }
@@ -157,18 +289,49 @@ class DownloadedSequenceTest {
                     val labels = views(root).filterIsInstance<TextView>().map { it.text.toString() }.toList()
                     assertTrue(c.title in labels)
                     assertTrue(a.title in labels && b.title in labels)
-                    assertEquals(2, labels.count { it == "Прослушано" })
+                    assertFalse("Listened state must no longer create a visible text row", "Прослушано" in labels)
                     val palette = Design(app)
-                    fun color(title: String) = views(root).filterIsInstance<TextView>().first { it.text == title }.currentTextColor
-                    assertEquals(palette.muted, color(a.title))
-                    assertEquals(palette.muted, color(b.title))
-                    assertEquals(palette.text, color(c.title))
+                    fun title(ep: Podcast.Episode) = views(root).filterIsInstance<TextView>().first { it.text == ep.title }
+                    for (ep in listOf(a, b)) {
+                        val label = title(ep)
+                        assertEquals("Прослушано", label.stateDescription)
+                        assertTrue(views(label.parent as View).filterIsInstance<TextView>()
+                            .filter { it.text.isNotEmpty() }.all { it.currentTextColor == palette.listenedInk })
+                    }
+                    assertEquals(palette.text, title(c).currentTextColor)
                     assertEquals(3, views(root).count { it.contentDescription == "Скачано" })
+                    assertTrue(views(root).first { it.contentDescription == "Действия выпуска: " + a.title }.performClick())
                 }
                 Library(context).use { store ->
                     val saved = store.load()
                     assertTrue(saved.listenedTo(a) && saved.listenedTo(b))
                     assertFalse(saved.listenedTo(c))
+                }
+                waitFor("Mark as unlistened action was unavailable") { clickMenuLabel("Отметить непрослушанным") }
+                waitFor("Mark as unlistened did not refresh the feed") {
+                    state { app ->
+                        !app.library.listenedTo(a) && views(app.window.decorView).filterIsInstance<TextView>()
+                            .any { it.text == a.title && it.currentTextColor == Design(app).text }
+                    }
+                }
+                scenario.onActivity { app ->
+                    // Other views of the same record must follow the restored state immediately.
+                    fun checkText() {
+                        val root = app.window.decorView
+                        val palette = Design(app)
+                        val aTitle = views(root).filterIsInstance<TextView>().first { it.text == a.title }
+                        val bTitle = views(root).filterIsInstance<TextView>().first { it.text == b.title }
+                        assertEquals(palette.text, aTitle.currentTextColor)
+                        assertEquals(palette.listenedInk, bTitle.currentTextColor)
+                        assertTrue(views(bTitle.parent as View).filterIsInstance<TextView>()
+                            .filter { it.text.isNotEmpty() }.all { it.currentTextColor == palette.listenedInk })
+                        assertFalse(views(root).filterIsInstance<TextView>().any { it.text == "Прослушано" })
+                    }
+                    app.downloaded()
+                    checkText()
+                    app.section(false)
+                    app.details(app.library.shows.getValue(feed))
+                    checkText()
                 }
                 assertEquals("Neither the stored order nor following playback may kick the download queue", 3, hitCount.get())
             }
@@ -179,6 +342,7 @@ class DownloadedSequenceTest {
                     select(null, 0)
                     disk.execute {
                         for (item in items) order.forget(item)
+                        order.changeMode(DownloadOrder.Mode.OLDEST)
                         flushed.countDown()
                     }
                 }
