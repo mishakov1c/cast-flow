@@ -270,18 +270,48 @@ class CatalogDeviceScreenshots {
     }
     private fun selectLongGenre() {
         val label="Исполнительские искусства"
-        repeat(7) {
-            val root = requireNotNull(probe.uiAutomation.rootInActiveWindow)
-            val node = root.findAccessibilityNodeInfosByText(label).firstOrNull { it.isVisibleToUser }
-            if (node != null) { val b=Rect();node.getBoundsInScreen(b);tapAt(b.centerX(),b.centerY());return }
-            fun scroll(n: AccessibilityNodeInfo): Boolean {
-                if(n.isScrollable && n.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) return true
-                for(i in 0 until n.childCount) if(n.getChild(i)?.let(::scroll)==true)return true
-                return false
+        probe.waitForIdleSync()
+        // Dialog.show() posts a new Android window. Wait for that specific accessibility
+        // window, never mistake the underlying catalog for the dialog's ListView.
+        val end=SystemClock.elapsedRealtime()+12_000
+        var scrolls=0
+        while(SystemClock.elapsedRealtime()<end) {
+            val root=probe.uiAutomation.rootInActiveWindow
+            if(root==null || root.findAccessibilityNodeInfosByText("Категории Apple Podcasts").none { it.isVisibleToUser }) {
+                SystemClock.sleep(160); continue
             }
-            assertTrue("Long category not reachable",scroll(root)); SystemClock.sleep(160)
+            val node=root.findAccessibilityNodeInfosByText(label).firstOrNull { it.isVisibleToUser }
+            if(node!=null) {
+                val b=Rect();node.getBoundsInScreen(b)
+                if(!b.isEmpty) { tapAt(b.centerX(),b.centerY());return }
+            }
+            fun findList(n: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                if(n.className?.toString()?.contains("ListView")==true && n.isVisibleToUser) return n
+                for(i in 0 until n.childCount) n.getChild(i)?.let(::findList)?.let { return it }
+                return null
+            }
+            val list=findList(root)
+            if(list!=null && scrolls<8) {
+                if(list.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) scrolls++
+                else {
+                    // Some Android builds expose only touch scrolling in a single-choice dialog.
+                    val b=Rect();list.getBoundsInScreen(b)
+                    if(b.height()>100) {
+                        val x=b.centerX().toFloat();val from=(b.bottom-26).toFloat();val to=(b.top+26).toFloat();val down=SystemClock.uptimeMillis()
+                        for(step in 0..8) {
+                            val action=if(step==0) MotionEvent.ACTION_DOWN else if(step==8) MotionEvent.ACTION_UP else MotionEvent.ACTION_MOVE
+                            val ev=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,from+(to-from)*step/8f,0)
+                            ev.source=InputDevice.SOURCE_TOUCHSCREEN
+                            try { assertTrue(probe.uiAutomation.injectInputEvent(ev,true)) } finally { ev.recycle() }
+                            SystemClock.sleep(24)
+                        }
+                        scrolls++
+                    }
+                }
+            }
+            probe.waitForIdleSync(); SystemClock.sleep(240)
         }
-        fail("Long category not found")
+        fail("Long category not visible in the actual Apple category dialog after bounded scrolling")
     }
     @Test fun compactGeometryAndTouch() {
         val variant=InstrumentationRegistry.getArguments().getString("compactVariant") ?: return
