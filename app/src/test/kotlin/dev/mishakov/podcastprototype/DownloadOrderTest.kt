@@ -19,6 +19,16 @@ class DownloadOrderTest {
     private fun sample(key: String) = Podcast.Episode("https://example.invalid/feed.xml", "Synthetic",
         key, "https://example.invalid/$key.wav", 60, 1)
 
+    @Test fun oldestDownloadedEpisodeHasAFollowingItemEvenWhenRssIsNewestFirst() {
+        val app = RuntimeEnvironment.getApplication()
+        val feed = "https://example.invalid/download-date.xml"
+        val newest = Podcast.Episode(feed, "Synthetic", "New", "https://example.invalid/new.wav", 60, 3)
+        val middle = Podcast.Episode(feed, "Synthetic", "Middle", "https://example.invalid/middle.wav", 60, 2)
+        val oldest = Podcast.Episode(feed, "Synthetic", "Old", "https://example.invalid/old.wav", 60, 1)
+        // The library feeds the Downloads shelf in descending publication order.
+        // Playing the oldest manually must continue to the middle, not stop.
+        assertEquals(middle, DownloadOrder(app).adjacent(listOf(newest, middle, oldest), oldest))
+    }
     @Test fun localOrderSurvivesReopenAndOnlyAdvancesToAnExistingNextFile() {
         val app = RuntimeEnvironment.getApplication()
         val initial = listOf(a, b, c)
