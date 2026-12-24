@@ -61,6 +61,10 @@ class PublicCastflowUpdaterProbe {
         throw AssertionError("Missing UI $value; active=" + automation.rootInActiveWindow?.packageName)
     }
 
+    private fun report(message: String) = instrument.sendStatus(2, android.os.Bundle().apply {
+        putString("stream", "\n$message\n")
+    })
+
     private fun proof(name: String) {
         val root = requireNotNull(instrument.targetContext.getExternalFilesDir(null))
         val dir = File(root, "public-updater-proof").apply { mkdirs() }
@@ -91,18 +95,18 @@ class PublicCastflowUpdaterProbe {
             label(release, "Установлена последняя версия", timeout = 130_000)
             label(release, "Castflow 1.0.0 · Стабильный канал")
             proof("stable")
-            println("PASS published 1.0.0 stable channel keeps 1.0.0")
+            report("PASS published 1.0.0 stable channel keeps 1.0.0")
             click(label(release, "Закрыть"))
             click(label(release, "Получать бета-версии"))
             label(release, "Доступно обновление 1.1.0-beta.1", contains = true, timeout = 130_000)
             label(release, "Castflow 1.0.0 · Бета-канал")
             proof("beta")
-            println("PASS published 1.0.0 opt-in beta discovers 1.1.0-beta.1 via HTTPS")
+            report("PASS published 1.0.0 opt-in beta discovers 1.1.0-beta.1 via HTTPS")
             click(label(release, "Скачать APK"))
             label(release, "Версия 1.1.0-beta.1 проверена.", contains = true, timeout = 180_000)
             proof("verified")
             check("versionName=1.0.0" in shell("dumpsys package $release"))
-            println("PASS existing app fetched public signed APK and validated bytes, package, signer and version before Android installation")
+            report("PASS existing app fetched public signed APK and validated bytes, package, signer and version before Android installation")
         }
     }
 }
