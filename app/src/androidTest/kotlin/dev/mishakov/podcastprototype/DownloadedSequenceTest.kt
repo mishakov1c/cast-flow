@@ -254,8 +254,22 @@ class DownloadedSequenceTest {
                 waitFor("Accessible download movement was not available") { clickMenuLabel("Выше") }
                 waitFor("Reorder was not stored on disk") { DownloadOrder(context).ordered(items) == listOf(b, a, c) }
 
+                // Storage commit precedes MainActivity's UI-thread saving=false and redraw.
+                // Await the actual moved row order, not just the persisted preference.
+                waitFor("Manual reorder UI did not reflect the durable order") {
+                    state { app ->
+                        val rows = views(app.window.decorView).filterIsInstance<TextView>()
+                            .map { it.text.toString() }.filter { title -> items.any { it.title == title } }.toList()
+                        rows.take(3) == listOf(b.title, a.title, c.title)
+                    }
+                }
+
                 // Switching date modes must leave saved manual ranks intact.
                 fun changeSort(previous: String, next: DownloadOrder.Mode) {
+                    waitFor("Downloads window did not regain focus before choosing " + next.label) {
+                        state { it.hasWindowFocus() }
+                    }
+                    instrument.waitForIdleSync()
                     scenario.onActivity { app ->
                         val root = requireNotNull(app.findViewById<View>(android.R.id.content))
                         assertTrue(views(root).first { it.contentDescription == "Сортировка загрузок. " + previous }.performClick())
