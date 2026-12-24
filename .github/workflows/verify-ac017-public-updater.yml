@@ -1,0 +1,63 @@
+name: Verify published Castflow AC-017 updater
+
+on:
+  push:
+    branches: ['verify/ac017-public-updater']
+
+permissions:
+  contents: read
+
+jobs:
+  actual-updater:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Download and verify exact published APKs and static feed
+        run: |
+          set -euo pipefail
+          sdkmanager "platform-tools" "build-tools;36.0.0"
+          dir="$RUNNER_TEMP/castflow-public"
+          mkdir -p "$dir"
+          base=https://github.com/mishakov1c/cast-flow/releases/download
+          curl --fail --silent --show-error --location --retry 2 "$base/v1.0.0/Castflow-1.0.0.apk" -o "$dir/old.apk"
+          curl --fail --silent --show-error --location --retry 2 "$base/v1.1.0-beta.1/Castflow-1.1.0-beta.1.apk" -o "$dir/new.apk"
+          curl --fail --silent --show-error --location --retry 2 "https://raw.githubusercontent.com/mishakov1c/cast-flow/build-status/releases.json" -o "$dir/feed.json"
+          printf '34aee04c5584a9d4504c5cd662163bebc2a3abe9991f607e186d446fe140cdf4  %s\ne9feed8d6fbaa0cc783c4b8c770b0355f38c692cb1d7bda080d6250164f14a6f  %s\n' "$dir/old.apk" "$dir/new.apk" | sha256sum -c
+          test "$(wc -c < "$dir/new.apk")" -eq 1497089
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          expected=8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1
+          for apk in "$dir/old.apk" "$dir/new.apk"; do
+            test "$("$signer" verify --print-certs "$apk" | awk '/^Signer #1 certificate SHA-256 digest:/ {print $NF}')" = "$expected"
+          done
+          python3 - "$dir/feed.json" <<'PY'
+          import json,sys
+          feed=json.load(open(sys.argv[1]))
+          assert feed["repository"]=="mishakov1c/cast-flow" and feed["schemaVersion"]==1
+          releases={x["tag_name"]:x for x in feed["releases"]}
+          assert releases["v1.0.0"]["prerelease"] is False and releases["v1.1.0-beta.1"]["prerelease"] is True
+          asset=releases["v1.1.0-beta.1"]["assets"][0]
+          assert asset["digest"]=="sha256:e9feed8d6fbaa0cc783c4b8c770b0355f38c692cb1d7bda080d6250164f14a6f" and asset["size"]==1497089
+          PY
+      - name: Give this disposable hosted runner access to KVM
+        run: sudo chown "$USER" /dev/kvm
+      - name: Real signed 1.0.0 UI checks public stable, beta and validates download
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-boot-timeout: 360
+          disable-animations: true
+          script: python3 tools/ci_verify_public_ac017_updater.py
+      - name: Preserve public updater proof
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Castflow-public-updater-proof
+          path: ${{ runner.temp }}/castflow-public/proof/
+          if-no-files-found: warn
