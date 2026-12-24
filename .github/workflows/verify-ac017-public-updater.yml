@@ -15,11 +15,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
+        with:
+          gradle-version: '9.6.1'
+          cache-disabled: true
       - name: Download and verify exact published APKs and static feed
         run: |
           set -euo pipefail
-          sdkmanager "platform-tools" "build-tools;36.0.0"
+          sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;36.0.0"
           dir="$RUNNER_TEMP/castflow-public"
           mkdir -p "$dir"
           base=https://github.com/mishakov1c/cast-flow/releases/download
@@ -42,6 +50,8 @@ jobs:
           asset=releases["v1.1.0-beta.1"]["assets"][0]
           assert asset["digest"]=="sha256:e9feed8d6fbaa0cc783c4b8c770b0355f38c692cb1d7bda080d6250164f14a6f" and asset["size"]==1497089
           PY
+      - name: Build independent debug UI instrumentation (not production signer)
+        run: gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:assembleDebug :app:assembleDebugAndroidTest
       - name: Give this disposable hosted runner access to KVM
         run: sudo chown "$USER" /dev/kvm
       - name: Real signed 1.0.0 UI checks public stable, beta and validates download
