@@ -4,6 +4,15 @@ package dev.mishakov.podcastprototype
 import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.content.res.ColorStateList
+import android.graphics.drawable.InsetDrawable
+import android.graphics.drawable.RippleDrawable
+import android.view.ViewGroup
+import android.widget.Button
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -108,18 +117,23 @@ internal class CatalogPanel(
     }
 
     fun toolbar(shell: LinearLayout) {
-        val header = d.line(shell, d.box(true)); d.pad(header, 12, 2); header.minimumHeight = d.dp(54)
+        val header = d.line(shell, d.box(true)); d.pad(header, 12, 0); header.minimumHeight = d.dp(if (hasDetail) 48 else 44)
         if (hasDetail) d.add(header, d.action("back", "Назад", d.text, Color.TRANSPARENT, app::goBack), 48, 48)
         d.add(header, d.title(if (hasDetail) "Подкаст" else "Каталог", 23, d.text, 2), 0, AUTO, 1f)
         if (hasDetail) return
-        val controls = d.line(shell, d.box(false)); d.pad(controls, 12, 3)
-        val search = d.line(controls, d.box(true)); search.background = d.rounded(d.card, 12)
-        d.add(search, d.symbol("search", d.accent), 40, 48)
+        val controls = d.line(shell, d.box(false)); d.pad(controls, 12, 0)
+        val search = d.line(controls, d.box(true)).apply {
+            tag = "catalog-search"; minimumHeight = d.dp(48)
+            background = InsetDrawable(d.rounded(d.card, 9), 0, d.dp(3), 0, d.dp(3))
+            setPadding(0, 0, 0, 0)
+        }
+        d.add(search, d.symbol("search", d.accent), 34, 48)
         val field = d.add(search, EditText(app).apply {
             setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT
             filters = arrayOf(android.text.InputFilter.LengthFilter(200))
             setTextColor(d.text); setHintTextColor(d.muted); textSize = 16f
             hint = "Название или автор"; background = null
+            includeFontPadding = false; minimumHeight = d.dp(48); setPadding(0, 0, 0, 0)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
             setText(query); setSelection(text.length)
         }, 0, AUTO, 1f)
@@ -140,31 +154,51 @@ internal class CatalogPanel(
         val countryLine = d.line(controls, d.box(true))
         d.add(countryLine, d.label("Страна каталога", 13, d.muted), 0, AUTO, 1f)
         val countryButton = d.label("${countryName(country)}  ▾", 15, d.text, true)
-        d.pad(countryButton, 12, 0); countryButton.gravity = Gravity.CENTER
-        d.tap(countryButton, d.card, 10, "Страна каталога: ${countryName(country)}", ::chooseCountry)
-        countryButton.maxLines = 2
-        d.add(countryLine, countryButton, 0, AUTO, 1f)
-        val small = app.resources.configuration.screenWidthDp < 360 || app.resources.configuration.fontScale > 1.2
+        countryButton.gravity = Gravity.CENTER
+        countryButton.maxWidth = d.dp((app.resources.configuration.screenWidthDp * .56f).toInt().coerceAtLeast(96))
+        compactTap(countryButton, d.card, 7, 9, 0, 11, "Страна каталога: ${countryName(country)}", ::chooseCountry)
+        countryButton.tag = "catalog-country"
+        d.add(countryLine, countryButton, AUTO, AUTO)
         val chips = listOf(null to "Все", 1309 to "Кино", 1509 to "Видеоигры", 1533 to "Наука")
-        val rows = if (small) listOf(chips.take(2), chips.drop(2) + (Int.MIN_VALUE to moreLabel()))
-            else listOf(chips + (Int.MIN_VALUE to moreLabel()))
-        for (items in rows) {
-            val strip = d.line(controls, d.box(true)); strip.gravity = Gravity.CENTER_VERTICAL
-            items.forEachIndexed { i, (id, label) ->
-                if (i > 0) d.gap(strip, 4)
-                val selected = id == genre || id == Int.MIN_VALUE && genre !in chips.map { it.first }
-                val chip = d.label(label, if (small) 12 else 13, if (selected) d.accent else d.muted, selected)
-                chip.gravity = Gravity.CENTER; chip.maxLines = 2
-                d.pad(chip, 3, 4)
-                d.tap(chip, if (selected) d.tint else d.card, 10, "Категория: $label") {
-                    if (id == Int.MIN_VALUE) chooseGenre() else setGenre(id)
-                }
-                chip.isSelected = selected
-                d.add(strip, chip, 0, AUTO, 1f)
+        val strip = d.line(controls, CatalogFlow(app, d.dp(4))).apply { tag = "catalog-categories" }
+        for ((id, label) in chips + (Int.MIN_VALUE to moreLabel())) {
+            val selected = id == genre || id == Int.MIN_VALUE && genre !in chips.map { it.first }
+            val chip = d.label(label, 13, if (selected) d.accent else d.muted, selected)
+            chip.gravity = Gravity.CENTER
+            compactTap(chip, if (selected) d.tint else d.card, 7, 10, 2, 8, "Категория: $label") {
+                if (id == Int.MIN_VALUE) chooseGenre() else setGenre(id)
             }
-            d.gap(controls, 4)
+            chip.isSelected = selected
+            strip.addView(chip, ViewGroup.LayoutParams(AUTO, AUTO))
         }
     }
+    /** Background is deliberately smaller than its accessible, real touch/focus target. */
+    private fun compactTap(view: View, color: Int, radius: Int, insetY: Int, insetX: Int,
+                           paddingX: Int, description: String?, click: () -> Unit) {
+        val ripple = ColorStateList.valueOf(if (d.dark) 0x25FFFFFF else 0x170F0F21)
+        view.background = InsetDrawable(RippleDrawable(ripple, d.rounded(color, radius), d.rounded(Color.WHITE, radius)),
+            d.dp(insetX), d.dp(insetY), d.dp(insetX), d.dp(insetY))
+        view.minimumWidth = d.dp(48); view.minimumHeight = d.dp(48)
+        view.setPadding(d.dp(paddingX), d.dp(insetY + 2), d.dp(paddingX), d.dp(insetY + 2))
+        view.isFocusable = true
+        if (description != null) view.contentDescription = description
+        view.setOnClickListener { click() }
+    }
+
+    private fun compactCta(label: String, click: () -> Unit) = Button(app, null, android.R.attr.borderlessButtonStyle).apply {
+        tag = "catalog-cta"
+        setAllCaps(false); text = label; textSize = 16f; setTextColor(d.accent)
+        transformationMethod = null; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        stateListAnimator = null; includeFontPadding = false; minHeight = d.dp(48); gravity = Gravity.CENTER
+        compactTap(this, d.tint, 8, 7, 0, 12, null, click)
+    }
+
+    private fun catalogAction(checked: Boolean, label: String, click: () -> Unit): View = CatalogMark(app, checked, d.accent).apply {
+        tag = "catalog-row-action"
+        d.tap(this, Color.TRANSPARENT, 8, label, click)
+        minimumWidth = d.dp(48)
+    }
+
     private fun countryName(code: String) = Locale("", code).getDisplayCountry(ru).ifBlank { code }
     private fun moreLabel() = if (genre != null && genre !in setOf(1309,1509,1533)) CatalogCategories.label(genre) else "Ещё"
     private fun setGenre(id: Int?) { genre = id; refresh(); app.catalogDetailChanged() }
@@ -229,7 +263,7 @@ internal class CatalogPanel(
         d.add(heading, d.label("Apple Podcasts", 12, d.muted), AUTO, AUTO)
         val qualifier = if (isSearch && genre != null) " · в найденных результатах" else ""
         d.line(root, d.label("${countryName(country)} · ${CatalogCategories.label(genre)}$qualifier", 13, d.muted))
-        d.gap(root, 10)
+        d.gap(root, 4)
         subscribeMessage?.let { d.line(root, d.label(it, 14, d.muted)); d.gap(root, 6) }
         if (loading) { progress(root, "Загрузка каталога…"); return }
         if (error != null) { message(root, if (isSearch) "Поиск недоступен" else "Рейтинг недоступен", error.orEmpty()) { refresh() }; return }
@@ -240,18 +274,18 @@ internal class CatalogPanel(
         for (entry in data.entries) {
             val source = subscribed(entry)
             val current = source?.let(app.library.shows::get)
-            val row = d.line(root, d.box(true)); d.pad(row, 2, 7)
+            val row = d.line(root, d.box(true)).apply { tag = "catalog-row" }; d.pad(row, 2, 7)
             val main = d.add(row, d.box(true), 0, AUTO, 1f)
-            d.add(main, art(entry.title, current?.artwork.orEmpty()), 54, 54); d.gap(main, 10)
+            d.add(main, art(entry.title, current?.artwork.orEmpty()).apply { tag = "catalog-cover" }, 46, 46); d.gap(main, 8)
             val labels = d.add(main, d.box(false), 0, AUTO, 1f)
-            d.line(labels, d.title(entry.title, 16, d.text, 3)); d.gap(labels, 4)
+            d.line(labels, d.title(entry.title, 16, d.text, 3)); d.gap(labels, 2)
             if (entry.author.isNotBlank()) d.line(labels, d.title(entry.author, 13, d.muted, 2))
             if (!entry.feedResolved) d.line(labels, d.label("RSS ещё не проверен", 12, d.muted))
             else if (safeUrl(entry.feedUrl) == null) d.line(labels, d.label("Нет публичного RSS", 12, d.muted))
             d.tap(main, Color.TRANSPARENT, 8, "Открыть: ${entry.title}") { open(entry) }
             val action = if (source != null) "Подписка есть: ${entry.title}" else "Подписаться: ${entry.title}"
             if (source != null || !entry.feedResolved || safeUrl(entry.feedUrl) != null) {
-                val plus = d.add(row, d.action(if (source != null) "downloaded" else "add", action, d.accent, d.tint) {
+                val plus = d.add(row, catalogAction(source != null, action) {
                     if (source != null) app.openCatalogExisting(source) else subscribe(entry)
                 }, 48, 48)
                 plus.isEnabled = !subscribing; plus.alpha = if (subscribing) .5f else 1f
@@ -264,8 +298,8 @@ internal class CatalogPanel(
         d.add(row, d.label(label, 15, d.muted), 0, AUTO, 1f)
     }
     private fun message(root: LinearLayout, heading: String, text: String, retry: (() -> Unit)?) {
-        d.gap(root, 12); d.line(root, d.title(heading, 19, d.text, 2)); d.gap(root, 8)
-        d.line(root, d.label(text, 15, d.muted)); retry?.let { d.gap(root, 10); d.line(root, d.cta("Повторить", it)) }
+        d.gap(root, 6); d.line(root, d.title(heading, 19, d.text, 2)); d.gap(root, 4)
+        d.line(root, d.label(text, 15, d.muted)); retry?.let { d.gap(root, 4); d.line(root, compactCta("Повторить", it)) }
     }
     private fun divider(root: LinearLayout) { d.add(root, View(app).apply { setBackgroundColor(d.outline) }, ALL, 1) }
     private fun open(entry: CatalogEntry) {
@@ -297,17 +331,17 @@ internal class CatalogPanel(
     private fun renderDetail(root: LinearLayout) {
         val entry = selection ?: return
         val show = details
-        val row = d.line(root, d.box(true)); d.pad(row, 0, 6)
-        d.add(row, art(entry.title, show?.artwork.orEmpty()), 96, 96); d.gap(row, 12)
+        val row = d.line(root, d.box(true)); d.pad(row, 0, 2)
+        d.add(row, art(entry.title, show?.artwork.orEmpty()), 76, 76); d.gap(row, 10)
         val labels = d.add(row, d.box(false), 0, AUTO, 1f)
-        d.line(labels, d.title(show?.title ?: entry.title, 22, d.text, 4)); d.gap(labels, 4)
+        d.line(labels, d.title(show?.title ?: entry.title, 22, d.text, 4)); d.gap(labels, 2)
         if (entry.author.isNotBlank()) d.line(labels, d.label(entry.author, 14, d.muted))
-        d.gap(root, 8)
+        d.gap(root, 2)
         val existing = subscribed(entry) ?: show?.confirmedRssAlias?.let(app.library::sourceFor)
-        if (existing != null) d.line(root, d.cta("Открыть подписку") { app.openCatalogExisting(existing) })
+        if (existing != null) d.line(root, compactCta("Открыть подписку") { app.openCatalogExisting(existing) })
         else if (safeUrl(entry.feedUrl) != null || !entry.feedResolved) {
-            val btn = d.line(root, d.cta(if (subscribing) "Проверяем подписку…" else "+ Подписаться") { subscribe(entry) })
-            btn.isEnabled = !subscribing && !detailLoading
+            val btn = d.line(root, compactCta(if (subscribing) "Проверяем подписку…" else "+ Подписаться") { subscribe(entry) })
+            btn.isEnabled = !subscribing && !detailLoading; btn.alpha = if (btn.isEnabled) 1f else .55f
         }
         subscribeMessage?.let { d.gap(root, 6); d.line(root, d.label(it, 14, d.muted)) }
         val apple = safeApple(entry.appleUrl)
@@ -326,17 +360,17 @@ internal class CatalogPanel(
         }
         if (show == null) return
         val description = EpisodeDescription.plain(show.description)
-        if (description.isNotBlank()) { d.gap(root, 10); d.line(root, d.title("О подкасте", 18, d.text, 2)); d.gap(root, 8); d.line(root, d.label(description, 15, d.muted)); d.gap(root, 10) }
-        divider(root); d.gap(root, 12); d.line(root, d.title("Выпуски", 20, d.text, 2))
-        d.line(root, d.label("Прослушивание и загрузка — после подписки.", 13, d.muted)); d.gap(root,8)
+        if (description.isNotBlank()) { d.gap(root, 3); d.line(root, d.title("О подкасте", 18, d.text, 2)); d.gap(root, 4); d.line(root, d.label(description, 15, d.muted)); d.gap(root, 6) }
+        divider(root); d.gap(root, 6); d.line(root, d.title("Выпуски", 20, d.text, 2))
+        d.line(root, d.label("Прослушивание и загрузка — после подписки.", 13, d.muted)); d.gap(root,4)
         for (episode in show.episodes.sortedByDescending { it.published }) {
-            val ep = d.line(root, d.box(true)); d.pad(ep, 2, 8)
-            d.add(ep, d.symbol("feed", d.accent), 36, 40); d.gap(ep,8)
+            val ep = d.line(root, d.box(true)); d.pad(ep, 2, 4)
+            d.add(ep, d.symbol("feed", d.accent), 32, 40); d.gap(ep,6)
             val text = d.add(ep, d.box(false), 0, AUTO, 1f)
             d.line(text, d.title(episode.title, 15, d.text, 3))
             val metadata = listOfNotNull(episode.published.takeIf { it > 0 }?.let { day.format(Instant.ofEpochMilli(it)) },
                 episode.seconds.takeIf { it > 0 }?.let { "${it / 60} мин" }).joinToString(" · ")
-            if (metadata.isNotBlank()) { d.gap(text,4); d.line(text, d.label(metadata, 13, d.muted)) }
+            if (metadata.isNotBlank()) { d.gap(text,2); d.line(text, d.label(metadata, 13, d.muted)) }
             val description = EpisodeDescription.plain(episode.description)
             if (description.isNotBlank()) d.tap(ep, Color.TRANSPARENT, 6, "Сведения: ${episode.title}") {
                 AlertDialog.Builder(app).setTitle(episode.title).setMessage(description).setPositiveButton("Закрыть", null).show()
@@ -386,6 +420,58 @@ internal class CatalogPanel(
                 }
             } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
             catch (e: Exception) { reply(token) { subscribing = false; subscribeMessage = Problem.message(e,"Не удалось проверить подписку. Повторите позже."); render() } }
+        }
+    }
+}
+/** Natural-size chips flow into another row when measured width or font scale requires it. */
+private class CatalogFlow(context: android.content.Context, private val gap: Int) : ViewGroup(context) {
+    private data class Row(val views: List<View>, val height: Int, val width: Int)
+    private var rows = emptyList<Row>()
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+        val measured = mutableListOf<Row>(); var children = mutableListOf<View>(); var rowWidth = 0; var rowHeight = 0
+        fun finish() {
+            if (children.isNotEmpty()) measured.add(Row(children.toList(), rowHeight, rowWidth))
+            children = mutableListOf(); rowWidth = 0; rowHeight = 0
+        }
+        for (i in 0 until childCount) {
+            val child = getChildAt(i); if (child.visibility == View.GONE) continue
+            child.measure(MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            if (children.isNotEmpty() && rowWidth + gap + child.measuredWidth > available) finish()
+            if (children.isNotEmpty()) rowWidth += gap
+            rowWidth += child.measuredWidth; rowHeight = maxOf(rowHeight, child.measuredHeight); children.add(child)
+        }
+        finish(); rows = measured
+        setMeasuredDimension(resolveSize(rows.maxOfOrNull { it.width } ?: 0, widthMeasureSpec), resolveSize(rows.sumOf { it.height }, heightMeasureSpec))
+    }
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        var y = 0
+        for (row in rows) {
+            var x = 0
+            for (v in row.views) {
+                val t = y + (row.height - v.measuredHeight) / 2
+                v.layout(x, t, x + v.measuredWidth, t + v.measuredHeight); x += v.measuredWidth + gap
+            }
+            y += row.height
+        }
+    }
+}
+
+/** Catalog-only bare + / tick. Drawing size is not the touch target size. */
+private class CatalogMark(context: android.content.Context, private val checked: Boolean, color: Int) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color; style = Paint.Style.STROKE; strokeWidth = resources.displayMetrics.density * 2f
+        strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+    }
+    override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+    override fun onDraw(canvas: Canvas) {
+        val density = resources.displayMetrics.density; val x = width / 2f; val y = height / 2f
+        if (checked) {
+            val path = Path().apply { moveTo(x - 9 * density, y); lineTo(x - 3 * density, y + 6 * density); lineTo(x + 10 * density, y - 7 * density) }
+            canvas.drawPath(path, paint)
+        } else {
+            canvas.drawLine(x - 10 * density, y, x + 10 * density, y, paint)
+            canvas.drawLine(x, y - 10 * density, x, y + 10 * density, paint)
         }
     }
 }
