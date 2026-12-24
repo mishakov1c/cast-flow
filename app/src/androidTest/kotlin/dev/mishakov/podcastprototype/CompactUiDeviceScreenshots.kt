@@ -205,6 +205,17 @@ class CompactUiDeviceScreenshots {
                 shot(prefix, "downloads-sort")
                 probe.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
                 probe.waitForIdleSync()
+                // The dismiss animation can still intercept a real tap after the dialog is gone
+                // from the activity tree. Wait for the window to regain focus and finish animating.
+                val dismissDeadline = SystemClock.uptimeMillis() + 5_000
+                var hasWindowFocus = false
+                while (!hasWindowFocus && SystemClock.uptimeMillis() < dismissDeadline) {
+                    scenario.onActivity { hasWindowFocus = it.hasWindowFocus() }
+                    if (!hasWindowFocus) SystemClock.sleep(50)
+                }
+                assertTrue("Downloads window did not regain focus after closing sort menu", hasWindowFocus)
+                SystemClock.sleep(400)
+                probe.waitForIdleSync()
                 val coverBounds = Rect()
                 var previous: Podcast.Episode? = null
                 scenario.onActivity { app ->
@@ -231,7 +242,7 @@ class CompactUiDeviceScreenshots {
                 }
                 probe.waitForIdleSync()
                 scenario.onActivity { app ->
-                    assertTrue(seeded.first().same(app.preview) && app.player.episode === previous &&
+                    assertTrue("Artwork tap must open episode without starting playback; preview=${app.preview?.title}, current=${app.player.episode?.title}, previous=${previous?.title}, playing=${app.player.playing}, loading=${app.player.loading}", seeded.first().same(app.preview) && app.player.episode === previous &&
                         !app.player.playing && !app.player.loading)
                     val play = views(app.window.decorView).first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
                     assertTrue(play.width >= Design(app).dp(48) && play.height >= Design(app).dp(48))
