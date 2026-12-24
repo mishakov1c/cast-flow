@@ -131,6 +131,9 @@ class DownloadedSequenceTest {
                     assertEquals(DownloadOrder.Mode.OLDEST, app.audio.order.mode)
                     app.downloaded()
                     val root = app.window.decorView
+                    val shown = views(root).filterIsInstance<TextView>()
+                        .map { it.text.toString() }.filter { title -> items.any { it.title == title } }.toList()
+                    assertEquals(listOf(oldest.title, middle.title, newest.title), shown.take(3))
                     val row = views(root).first { it.contentDescription == "Удалить скачанное: " + oldest.title }.parent as View
                     assertTrue(row.performClick())
                     assertTrue(views(root).first { it.contentDescription == "Воспроизвести: " + oldest.title }.performClick())
@@ -139,12 +142,25 @@ class DownloadedSequenceTest {
                 waitFor("Oldest download did not start") {
                     state { oldest.same(it.player.episode) && it.player.playing && it.player.position > 120 }
                 }
+                scenario.onActivity { it.togglePlayback() } // Pause the same item, not the queue.
+                SystemClock.sleep(4_300)
+                assertTrue(state { oldest.same(it.player.episode) && !it.player.playing && !it.library.listenedTo(oldest) })
+                scenario.recreate()
+                waitFor("Downloads shelf or paused item was not restored") {
+                    state { it.ready && it.offlineShelf && oldest.same(it.player.episode) && !it.player.playing }
+                }
+                scenario.onActivity { it.togglePlayback() } // Resume via the actual mini-player action.
+                waitFor("Downloaded mini-player resume did not start") { state { it.player.playing } }
                 scenario.moveToState(Lifecycle.State.CREATED)
                 shell("input keyevent KEYCODE_SLEEP")
                 val power = context.getSystemService(PowerManager::class.java)
                 waitFor("Emulator screen did not turn off") { !power.isInteractive }
                 waitFor("Background EOF did not skip listened and missing files to the next unlistened download") {
-                    runtime { newest.same(it.player.episode) && it.player.playing && it.player.position > 120 }
+                    runtime {
+                        assertFalse("Already listened item was selected in the queue", middle.same(it.player.episode))
+                        assertFalse("Removed item was selected in the queue", missing.same(it.player.episode))
+                        newest.same(it.player.episode) && it.player.playing && it.player.position > 120
+                    }
                 }
                 assertFalse(power.isInteractive)
                 waitFor("The final item did not finish and stop without wrapping") {
@@ -248,6 +264,16 @@ class DownloadedSequenceTest {
                     waitFor("Sort mode was not stored") { DownloadOrder(context).mode == next }
                     waitFor("Sort mode was not reflected in the UI") {
                         state { app -> views(app.window.decorView).any { it.contentDescription == "Сортировка загрузок. " + next.label } }
+                    }
+                    scenario.onActivity { app ->
+                        val displayed = views(app.window.decorView).filterIsInstance<TextView>()
+                            .map { it.text.toString() }.filter { title -> items.any { it.title == title } }.toList()
+                        val expected = when (next) {
+                            DownloadOrder.Mode.NEWEST -> listOf(a, b, c)
+                            DownloadOrder.Mode.OLDEST -> listOf(c, b, a)
+                            DownloadOrder.Mode.MANUAL -> listOf(b, a, c)
+                        }
+                        assertEquals(expected.map { it.title }, displayed.take(3))
                     }
                 }
                 changeSort("Вручную", DownloadOrder.Mode.NEWEST)

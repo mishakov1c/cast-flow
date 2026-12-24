@@ -51,6 +51,20 @@ class DownloadOrderTest {
         assertNull(reopened.adjacent(listOf(a, b), c))
     }
 
+    @Test fun existingManualRanksAreNotRewrittenWhenModeIsMissingAfterUpgrade() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("download-order", android.content.Context.MODE_PRIVATE)
+        val legacy = org.json.JSONArray(listOf(episodeKey(b), episodeKey(c), episodeKey(a))).toString()
+        assertTrue(preferences.edit().putString("ids", legacy).remove("mode").commit())
+        val upgraded = DownloadOrder(app)
+        assertEquals(DownloadOrder.Mode.OLDEST, upgraded.mode)
+        assertEquals(legacy, preferences.getString("ids", ""))
+        assertTrue(upgraded.changeMode(DownloadOrder.Mode.NEWEST))
+        assertEquals(legacy, preferences.getString("ids", ""))
+        assertTrue(upgraded.changeMode(DownloadOrder.Mode.MANUAL))
+        assertEquals(listOf(b, c, a), DownloadOrder(app).ordered(listOf(a, b, c)))
+        assertEquals(legacy, preferences.getString("ids", ""))
+    }
     @Test fun dateModesKeepUnknownDatesLastAndIdenticalTiesInBothDirections() {
         val app = RuntimeEnvironment.getApplication()
         fun episode(key: String, published: Long) =
