@@ -107,6 +107,24 @@ class UpdateCheckTest {
         assertEquals(UpdateCheck.Result.NoRelease, fake("0.4.0-beta.2", preview))
     }
 
+    @Test fun stableOneCanOptIntoAc017AndLaterReturnToStable() {
+        val stable = releaseJson("1.0.0")
+        val candidate = releaseJson("1.1.0-beta.1")
+        for (fallback in listOf(false, true)) {
+            fun check(installed: String, beta: Boolean, vararg releases: JSONObject) =
+                UpdateCheck.check(installed, includeBeta = beta) { url ->
+                    if (url.toString() == UpdateCheck.STATIC)
+                        ReleaseConnection(url, if (fallback) "{broken" else staticFeed(*releases))
+                    else ReleaseConnection(url, releaseList(*releases))
+                }
+            assertEquals(UpdateCheck.Result.Current("1.0.0", false), check("1.0.0", false, stable, candidate))
+            assertEquals("1.1.0-beta.1", (check("1.0.0", true, stable, candidate) as UpdateCheck.Result.Available).version)
+            assertEquals(UpdateCheck.Result.Current("1.0.0", true), check("1.1.0-beta.1", false, stable, candidate))
+            assertEquals(UpdateCheck.Result.Current("1.1.0-beta.1", false), check("1.1.0-beta.1", true, stable, candidate))
+            assertEquals("1.1.0", (check("1.1.0-beta.1", false, candidate, releaseJson("1.1.0")) as UpdateCheck.Result.Available).version)
+        }
+    }
+
     @Test fun validStaticCatalogNeverSpendsGithubApiQuota() {
         val seen = mutableListOf<String>()
         val result = UpdateCheck.check("0.2.0-beta.4", includeBeta = true) { url ->
