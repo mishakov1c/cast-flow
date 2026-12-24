@@ -576,8 +576,10 @@ class CastflowScreenshotsTest {
                         assertEquals(name == selected, tab.isSelected)
                         assertTrue(tab.width >= Design(app).dp(48) && tab.height >= Design(app).dp(48))
                         val caption = requireNotNull(label(tab, name))
-                        assertEquals(1, caption.lineCount)
-                        assertEquals(0, requireNotNull(caption.layout).getEllipsisCount(0))
+                        assertTrue("Four tabs must keep full text at large font", caption.lineCount in 1..2)
+                        val tabLayout = requireNotNull(caption.layout)
+                        assertTrue((0 until tabLayout.lineCount).all { tabLayout.getEllipsisCount(it) == 0 })
+                        assertEquals(caption.text.length, tabLayout.getLineEnd(tabLayout.lineCount - 1))
                         assertTrue(caption.left >= 0 && caption.right <= tab.width)
                         assertEquals(Design(app).label(name, 13, Design(app).text).textSize, caption.textSize, 0.01f)
                     }

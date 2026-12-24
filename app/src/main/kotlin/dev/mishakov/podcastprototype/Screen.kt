@@ -1004,7 +1004,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private fun navigation() {
         val nav = d.line(shell, d.box(true))
         nav.setBackgroundColor(d.card)
-        // With large text give each tab its label width first, then share the remaining space.
+        // Four tabs share the width; large system text may wrap without truncation.
         val largeText = app.resources.configuration.fontScale > 1.3f
         d.pad(nav, if (largeText) 2 else 10, 2)
         val labels = arrayOf("Подписки", "Лента", "Загрузки", "Каталог")
@@ -1024,7 +1024,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             val icon = d.add(tab, d.symbol(glyphs[i], color), 44, 25)
             if (active) icon.background = d.rounded(d.tint, 12)
             d.gap(tab, 3)
-            d.add(tab, d.label(name, if (app.resources.configuration.screenWidthDp < 360 || largeText) 11 else 13, color, active).apply {
+            d.add(tab, d.label(name, 13, color, active).apply {
                 gravity = Gravity.CENTER; maxLines = 2
             }, ALL, AUTO)
         }

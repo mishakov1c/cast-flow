@@ -117,6 +117,7 @@ internal class CatalogPanel(
         d.add(search, d.symbol("search", d.accent), 40, 48)
         val field = d.add(search, EditText(app).apply {
             setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT
+            filters = arrayOf(android.text.InputFilter.LengthFilter(200))
             setTextColor(d.text); setHintTextColor(d.muted); textSize = 16f
             hint = "Название или автор"; background = null
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -141,7 +142,8 @@ internal class CatalogPanel(
         val countryButton = d.label("${countryName(country)}  ▾", 15, d.text, true)
         d.pad(countryButton, 12, 0); countryButton.gravity = Gravity.CENTER
         d.tap(countryButton, d.card, 10, "Страна каталога: ${countryName(country)}", ::chooseCountry)
-        d.add(countryLine, countryButton, AUTO, AUTO)
+        countryButton.maxLines = 2
+        d.add(countryLine, countryButton, 0, AUTO, 1f)
         val small = app.resources.configuration.screenWidthDp < 360 || app.resources.configuration.fontScale > 1.2
         val chips = listOf(null to "Все", 1309 to "Кино", 1509 to "Видеоигры", 1533 to "Наука")
         val rows = if (small) listOf(chips.take(2), chips.drop(2) + (Int.MIN_VALUE to moreLabel()))
@@ -244,7 +246,8 @@ internal class CatalogPanel(
             val labels = d.add(main, d.box(false), 0, AUTO, 1f)
             d.line(labels, d.title(entry.title, 16, d.text, 3)); d.gap(labels, 4)
             if (entry.author.isNotBlank()) d.line(labels, d.title(entry.author, 13, d.muted, 2))
-            if (entry.feedResolved && safeUrl(entry.feedUrl) == null) d.line(labels, d.label("Нет публичного RSS", 12, d.muted))
+            if (!entry.feedResolved) d.line(labels, d.label("RSS ещё не проверен", 12, d.muted))
+            else if (safeUrl(entry.feedUrl) == null) d.line(labels, d.label("Нет публичного RSS", 12, d.muted))
             d.tap(main, Color.TRANSPARENT, 8, "Открыть: ${entry.title}") { open(entry) }
             val action = if (source != null) "Подписка есть: ${entry.title}" else "Подписаться: ${entry.title}"
             if (source != null || !entry.feedResolved || safeUrl(entry.feedUrl) != null) {
