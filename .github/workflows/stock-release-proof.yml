@@ -7,6 +7,8 @@ permissions:
 jobs:
   stock:
     name: Actual production-signed stock Android verification
+    permissions:
+      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -31,10 +33,12 @@ jobs:
           curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1-beta.2/Castflow-1.2.1-beta.2.apk -o "$RUNNER_TEMP/stock-apks/beta.apk"
           if [ "$MODE" = upgrade ]; then
             # Read only the named asset of this repository; no signing secret on the runner.
+            gh api "/repos/mishakov1c/cast-flow/releases?per_page=100" | jq -e --argjson asset "$ASSET_ID" --arg sha "$CANDIDATE_SHA" 'any(.[]; .tag_name == "v1.2.1" and .draft == true and .prerelease == false and .target_commitish == "21d643fe46bf584458d9666dfc9ce0b3dec92dbf" and any(.assets[]; .id == $asset and .name == "Castflow-1.2.1.apk" and .digest == ("sha256:" + $sha)))' >/dev/null
             gh api "/repos/mishakov1c/cast-flow/releases/assets/$ASSET_ID" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/stock-apks/candidate.apk"
           else
             curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1/Castflow-1.2.1.apk -o "$RUNNER_TEMP/stock-apks/candidate.apk"
           fi
+          unset GH_TOKEN
           cd "$RUNNER_TEMP/stock-apks"
           printf '%s  %s\n' dfd1da4881a076cd1340e23b5ea6001698f51be813fb06ead0b94ed0db05ccf0 stable.apk de230957a2c4ab3f1961248ae61e9c4a45e056e866b5e5304f8415ea8e748917 beta.apk "$CANDIDATE_SHA" candidate.apk | sha256sum --check
           test "$(stat -c %s candidate.apk)" -eq "$CANDIDATE_SIZE"
@@ -67,3 +71,7 @@ jobs:
             ${{ runner.temp }}/stock-apks/stock-proof.log
             ${{ runner.temp }}/castflow-stock-proof/**/*.xml
           if-no-files-found: warn
+      - name: Erase only the ephemeral signed candidate file
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/stock-apks/candidate.apk"
