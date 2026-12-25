@@ -57,7 +57,7 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun installNextVerifiedFixture() {
         enabled()
-        check(version() == "1.2.1-beta.2")
+        check(version() == "1.2.1")
         InstallerExercise().run()
     }
 
@@ -71,7 +71,7 @@ class PublishedBetaUpgradeProbe {
             ).use { it.readBytes() }
             check(bytes.size > 500000)
             val hash = digest(bytes).joinToString("") { "%02x".format(it) }
-            val next = "1.2.1"
+            val next = "1.2.2"
             val url = "${UpdateCheck.RELEASES}/download/v$next/Castflow-$next.apk"
             val apk = UpdateCheck.Apk(next, "v$next", url, bytes.size.toLong(), hash)
             val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -162,7 +162,7 @@ class PublishedBetaUpgradeProbe {
             "0.2.0-beta.2" -> 3
             "0.2.0-beta.3", "0.2.0-beta.4", "0.2.0-beta.5" -> 4
             "0.2.0-beta.6", "0.2.0-beta.7", "0.2.0-beta.8", "0.2.0-beta.9", "0.3.0-beta.1", "0.3.0-beta.2", "0.3.0" -> 5
-            "0.4.0-beta.1", "0.4.0-beta.2", "0.4.0-beta.3", "0.4.0-beta.4", "1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1" -> 6
+            "0.4.0-beta.1", "0.4.0-beta.2", "0.4.0-beta.3", "0.4.0-beta.4", "1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2" -> 6
             else -> error("Unexpected historical APK")
         }
         assertEquals(expected, version())
@@ -175,14 +175,14 @@ class PublishedBetaUpgradeProbe {
         Library(context).use {
             assertEquals(oldSchema, it.readableDatabase.version)
             assertTrue(it.load().shows.isEmpty())
-            val episodes = if (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) listOf(ep, completed) else listOf(ep)
+            val episodes = if (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) listOf(ep, completed) else listOf(ep)
             it.save(Podcast(ep.source, ep.show, episodes), false)
-            if (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) assertTrue(it.markListened(completed, true))
+            if (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) assertTrue(it.markListened(completed, true))
             it.position(ep, 4100)
         }
         val data = data
         val fixture = Transport(Transport.Connector { url ->
-            check(url.toString() == ep.audio || (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1") && url.toString() == completed.audio))
+            check(url.toString() == ep.audio || (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2") && url.toString() == completed.audio))
             object : HttpURLConnection(url) {
                 override fun getResponseCode() = 200
                 override fun getContentType() = "audio/wav"
@@ -197,7 +197,7 @@ class PublishedBetaUpgradeProbe {
         downloads.run(requireNotNull(downloads.next())) {}
         assertEquals(TransferMode.READY, downloads.view(ep).mode)
         assertTrue(context.getSharedPreferences("playback", Context.MODE_PRIVATE).edit().putInt("speed10", 21).commit())
-        if (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) {
+        if (expected in setOf("1.0.0", "1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) {
             assertTrue(downloads.enqueue(completed, fixture))
             downloads.run(requireNotNull(downloads.next())) {}
             assertEquals(TransferMode.READY, downloads.view(completed).mode)
@@ -208,9 +208,9 @@ class PublishedBetaUpgradeProbe {
                 .putBoolean("include_beta", true).commit())
             assertTrue(context.getSharedPreferences("feed-refresh", Context.MODE_PRIVATE).edit()
                 .putInt("hours", 0).putBoolean("unmetered", false).commit())
-            if (expected in setOf("1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) assertTrue(context.getSharedPreferences("download-order", Context.MODE_PRIVATE).edit()
+            if (expected in setOf("1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) assertTrue(context.getSharedPreferences("download-order", Context.MODE_PRIVATE).edit()
                 .putString("mode", "NEWEST").commit())
-            if (expected in setOf("1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) assertTrue(context.getSharedPreferences("catalog-preferences", Context.MODE_PRIVATE).edit().putString("country", "JP").commit())
+            if (expected in setOf("1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) assertTrue(context.getSharedPreferences("catalog-preferences", Context.MODE_PRIVATE).edit().putString("country", "JP").commit())
             assertTrue(context.getSharedPreferences("ci-upgrade-proof", Context.MODE_PRIVATE).edit()
                 .putBoolean("has-v1-ac017-fixture", true).putString("baseline", expected).commit())
         }
@@ -227,7 +227,7 @@ class PublishedBetaUpgradeProbe {
             val order = app.audio.order
             val ready = app.audio.readyDownloads(app.library.feed)
             val baseline = context.getSharedPreferences("ci-upgrade-proof", Context.MODE_PRIVATE).getString("baseline", "1.0.0")
-            if (baseline in setOf("1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) {
+            if (baseline in setOf("1.1.0-beta.1", "1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) {
                 assertEquals(DownloadOrder.Mode.NEWEST, order.mode)
                 assertEquals(listOf(episodeKey(completed), episodeKey(ep)), order.ordered(ready).map(::episodeKey))
             } else {
@@ -240,7 +240,7 @@ class PublishedBetaUpgradeProbe {
             assertTrue(order.changeMode(DownloadOrder.Mode.MANUAL))
             assertEquals(listOf(episodeKey(completed), episodeKey(ep)), order.ordered(ready).map(::episodeKey))
             assertEquals(DownloadOrder.Mode.MANUAL, DownloadOrder(context).mode)
-            if (baseline in setOf("1.2.0-beta.1", "1.2.0", "1.2.1-beta.1")) {
+            if (baseline in setOf("1.2.0-beta.1", "1.2.0", "1.2.1-beta.1", "1.2.1-beta.2")) {
                 assertEquals("JP", context.getSharedPreferences("catalog-preferences", Context.MODE_PRIVATE).getString("country", null))
                 instrumentation.sendStatus(2, android.os.Bundle().apply { putString("stream", "\nPASS exact $baseline retained catalog country, downloads, rank, listened state and settings\n") })
             }
@@ -252,7 +252,7 @@ class PublishedBetaUpgradeProbe {
 
     @Test fun updateRetainsOfflineBytesPositionAndSpeedWithoutAutoplay() {
         enabled()
-        assertEquals("1.2.1-beta.2", version())
+        assertEquals("1.2.1", version())
         assertTrue(context.getSharedPreferences("episodes", Context.MODE_PRIVATE).getBoolean("new-only", false))
         assertEquals("Castflow", context.applicationInfo.loadLabel(context.packageManager).toString())
         val downloads = EpisodeDownloads.get(context)

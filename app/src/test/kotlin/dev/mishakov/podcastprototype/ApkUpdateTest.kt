@@ -111,12 +111,12 @@ class ApkUpdateTest {
         val app = RuntimeEnvironment.getApplication()
         try {
             assertThrows(InterruptedIOException::class.java) {
-                ApkUpdate.download(app, candidate("1.2.1"), { Thread.currentThread().interrupt() }) { ReleaseConnection(it, "abc") }
+                ApkUpdate.download(app, candidate("1.2.2"), { Thread.currentThread().interrupt() }) { ReleaseConnection(it, "abc") }
             }
         } finally { Thread.interrupted() }
         assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
         assertThrows(IllegalArgumentException::class.java) {
-            ApkUpdate.download(app, candidate("1.2.1"), {}) { ReleaseConnection(it, "abd") }
+            ApkUpdate.download(app, candidate("1.2.2"), {}) { ReleaseConnection(it, "abd") }
         }
         assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
     }
