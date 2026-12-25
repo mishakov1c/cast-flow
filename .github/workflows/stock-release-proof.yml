@@ -73,3 +73,4 @@ jobs:
         if: always()
         shell: bash
         run: rm -f -- "$RUNNER_TEMP/stock-apks/candidate.apk"
+
