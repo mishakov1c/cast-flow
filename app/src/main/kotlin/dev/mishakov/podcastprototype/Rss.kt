@@ -20,6 +20,7 @@ import org.xml.sax.helpers.DefaultHandler
 object Rss {
     const val MAX_BYTES = 32 * 1024 * 1024
     const val MAX_ITEMS = 300
+    private const val MAX_GUID = 4096
     private val number = Regex("[0-9]{1,6}")
     private val utcSuffix = Regex(" UTC$", RegexOption.IGNORE_CASE)
     private val controls = Regex("[\\p{Cntrl}\\u202A-\\u202E\\u2066-\\u2069]+")
@@ -86,7 +87,7 @@ object Rss {
         if (reader.items.isEmpty()) throw Problem(Problem.EMPTY)
         return Podcast(url, reader.show, reader.items.map {
             Podcast.Episode(url, reader.show, it.title.ifEmpty { "Выпуск без названия" },
-                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description }, it.artwork.url, it.page)
+                it.audio, it.seconds, it.published, it.encoded.ifEmpty { it.description }, it.artwork.url, it.page, it.guid)
         }, reader.artwork.url, reader.showDescription)
     }
 
@@ -122,6 +123,8 @@ object Rss {
         var title = ""
         var audio = ""
         var page = ""
+        var guid = ""
+        var guidSeen = false
         var seconds = 0
         var published = 0L
         var description = ""
@@ -147,7 +150,7 @@ object Rss {
 
     private class Reader(private val check: () -> Unit) : DefaultHandler() {
         val items = mutableListOf<Item>()
-        private val audio = mutableSetOf<String>()
+        private val identities = mutableMapOf<String, Item>()
         private val text = StringBuilder()
         var channel = false
         var show = ""
@@ -162,6 +165,7 @@ object Rss {
         private var item: Item? = null
         private var showImage = false
         private var mediaGroup = false
+        private var guidMarkup = false
 
         private fun reject(reason: String): Nothing {
             failure = reason
@@ -174,6 +178,7 @@ object Rss {
             elements++
             if (depth > 48 || elements > 160_000 || attrs.length > 120) reject(Problem.XML_LIMIT)
             if (descriptionField && depth > recording) append("<$name>")
+            if (recording != 0 && field == "guid" && depth > recording) guidMarkup = true
             val plain = uri.isEmpty()
             when {
                 depth == 1 -> {
@@ -199,6 +204,7 @@ object Rss {
                     when {
                         plain && (name == "title" || name == "pubDate") -> begin(name)
                         plain && name == "link" && current.page.isEmpty() -> begin("page")
+                        plain && name == "guid" -> begin("guid")
                         plain && name == "description" -> begin("description")
                         name == "encoded" && uri == "http://purl.org/rss/1.0/modules/content/" -> begin("encoded")
                         name == "duration" && ("itunes.com" in uri || plain) -> begin("duration")
@@ -220,6 +226,7 @@ object Rss {
 
         private fun begin(tag: String) {
             field = tag
+            if (tag == "guid") guidMarkup = false
             recording = depth
             text.clear()
         }
@@ -235,6 +242,7 @@ object Rss {
             if (recording == 0) return
             val limit = if (descriptionField) EpisodeDescription.RAW_LIMIT
                 else if (field == "show-artwork" || field == "page") Link.MAX_CHARS + 1
+                else if (field == "guid") MAX_GUID + 1
                 else 1024
             if (text.length < limit) text.append(buffer, start, minOf(count, limit - text.length))
         }
@@ -248,6 +256,15 @@ object Rss {
                     "show-description" -> showDescription = value.take(12_000)
                     "title" -> item?.title = value
                     "page" -> item?.page = EpisodeShare.publicLink(text.toString())
+                    "guid" -> item?.let { current ->
+                        // RSS GUID is opaque, not display text or a URL. Never truncate or normalize
+                        // distinct identifiers into the same value.
+                        val raw = text.toString()
+                        val exact = raw.takeIf { !guidMarkup && it.isNotBlank() && it.length <= MAX_GUID } ?: ""
+                        if (!current.guidSeen) current.guid = exact
+                        else if (current.guid != exact) current.guid = ""
+                        current.guidSeen = true
+                    }
                     "pubDate" -> item?.published = date(value)
                     "duration" -> item?.seconds = duration(value)
                     "description" -> if (value.isNotEmpty()) item?.description = value
@@ -258,7 +275,29 @@ object Rss {
             }
             if (depth == 3) {
                 showImage = false
-                item?.let { if (it.audio.isNotEmpty() && audio.add(it.audio)) items.add(it) }
+                item?.let {
+                    val identity = if (it.guid.isNotEmpty()) "guid:" + it.guid else "audio:" + it.audio
+                    if (it.audio.isNotEmpty()) {
+                        val before = identities[identity]
+                        // A malformed feed that reuses an ID for conflicting episodes must not
+                        // silently hide either one or rewrite the existing durable binding.
+                        if (before != null && it.guid.isNotEmpty() &&
+                            ((before.title.isNotBlank() && it.title.isNotBlank() && before.title != it.title) ||
+                                (before.published > 0 && it.published > 0 && before.published != it.published) ||
+                                (before.seconds > 0 && it.seconds > 0 && before.seconds != it.seconds) ||
+                                (before.page.isNotBlank() && it.page.isNotBlank() && before.page != it.page)))
+                            reject("RSS использует одинаковый GUID для разных выпусков. Обновление не применено.")
+                        if (before == null) { identities[identity] = it; items.add(it) }
+                        else if (it.guid.isNotEmpty()) {
+                            // Accumulate missing evidence so later conflicting items cannot hide
+                            // behind an earlier incomplete entry carrying the same GUID.
+                            if (before.title.isBlank()) before.title = it.title
+                            if (before.published <= 0) before.published = it.published
+                            if (before.seconds <= 0) before.seconds = it.seconds
+                            if (before.page.isBlank()) before.page = it.page
+                        }
+                    }
+                }
                 item = null
             }
             if (depth == 4) mediaGroup = false

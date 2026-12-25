@@ -152,7 +152,7 @@ open class MainActivity : Activity(), Playback.Listener {
                     expanded = state?.getBoolean("castflow-player") == true && player.episode != null
                     state?.getString("castflow-preview-source")?.let { source ->
                         val audioUrl = state.getString("castflow-preview-audio")
-                        preview = current.shows[source]?.episodes?.firstOrNull { it.audio == audioUrl }
+                        preview = current.shows[source]?.episodes?.firstOrNull { audioUrl in it.anchors() }
                     }
                     if (expanded || preview != null) screen.restoreDetails() else screen.restoreShelf()
                     if (catalogOpen && channel == null) catalog.enter()
@@ -173,7 +173,7 @@ open class MainActivity : Activity(), Playback.Listener {
         out.putString("castflow-channel", channel)
         preview?.let {
             out.putString("castflow-preview-source", it.source)
-            out.putString("castflow-preview-audio", it.audio)
+            out.putString("castflow-preview-audio", it.storageAudio)
         }
         if (::screen.isInitialized && ready) screen.saveUiState(out)
     }
@@ -596,14 +596,16 @@ open class MainActivity : Activity(), Playback.Listener {
     @JvmOverloads
     fun play(episode: Podcast.Episode, fromDownloads: Boolean = false) {
         if (!visible || saving) return
-        val following = fromDownloads && downloads.offline(episode) != null
-        if (!episode.same(player.episode)) audio.select(episode, library.position(episode), downloaded = following)
+        val current = library.canonical(episode) ?: episode
+        val following = fromDownloads && downloads.offline(current) != null
+        if (!current.same(player.episode)) audio.select(current, library.position(current), downloaded = following)
         else if (!audio.playingOrLoading && !playbackPending) audio.setOrigin(following)
         togglePlayback()
     }
 
     private fun replaceLibrary(state: Library.State) {
         library = state
+        preview = preview?.let { state.canonical(it) ?: it }
         audio.updateLibrary(state)
     }
 
@@ -620,7 +622,7 @@ open class MainActivity : Activity(), Playback.Listener {
     }
 
     private fun listenedChanged(episode: Podcast.Episode, listened: Boolean) {
-        val key = episodeKey(episode)
+        val key = library.canonicalKey(episode)
         if (listened) library.listened.add(key) else library.listened.remove(key)
         if (!disposed && visible && ready && !fetching && !saving && !adding) screen.refreshEpisodes()
     }
@@ -732,7 +734,7 @@ open class MainActivity : Activity(), Playback.Listener {
         when (downloads.view(episode).mode) {
             TransferMode.NONE -> action("download", "Скачать") { requestDownload(episode) }
             TransferMode.QUEUED, TransferMode.DOWNLOADING ->
-                action("stop", "Отменить загрузку") { downloads.cancel(episode) }
+                action("stop", "Отменить загрузку") { cancelDownload(episode) }
             TransferMode.FAILED -> action("refresh", "Повторить загрузку") { requestDownload(episode) }
             TransferMode.READY -> Unit // Removal belongs to the Downloads screen.
         }
@@ -758,11 +760,16 @@ open class MainActivity : Activity(), Playback.Listener {
         dialog.window?.setLayout(d.dp(width), Design.AUTO)
     }
 
+    internal fun cancelDownload(episode: Podcast.Episode) {
+        downloads.cancel(library.canonical(episode) ?: episode)
+    }
+
     internal fun requestDownload(episode: Podcast.Episode, via: Transport = transport) {
         if (!visible || saving) return
         try {
-            if (downloads.enqueue(episode, via) && !EpisodeDownloadService.request(this)) {
-                downloads.startFailed(episode)
+            val current = library.canonical(episode) ?: episode
+            if (downloads.enqueue(current, via) && !EpisodeDownloadService.request(this)) {
+                downloads.startFailed(current)
                 toast("Не удалось начать загрузку.")
             }
         } catch (e: Exception) {
@@ -772,16 +779,20 @@ open class MainActivity : Activity(), Playback.Listener {
 
     internal fun removeDownload(episode: Podcast.Episode) {
         if (!visible || saving) return
-        val mode = downloads.view(episode).mode
+        val current = library.canonical(episode) ?: return
+        val mode = downloads.view(current).mode
         if (mode != TransferMode.READY && mode != TransferMode.FAILED) return
         AlertDialog.Builder(this).setTitle(if (mode == TransferMode.READY) "Удалить скачанное?" else "Очистить загрузку?")
-            .setMessage("«${episode.title}»\n\nПодписка, позиция и отметка о прослушивании сохранятся.")
+            .setMessage("«${current.title}»\n\n" +
+                (if (current.alternateAudio.isNotEmpty()) "Будут удалены все скачанные копии этого выпуска.\n" else "") +
+                "Подписка, позиция и отметка о прослушивании сохранятся.")
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Удалить") { _, _ ->
                 try {
-                    if (downloads.view(episode).mode != mode) return@setPositiveButton
-                    downloads.delete(episode)
-                    disk.execute { runCatching { audio.order.forget(episode) } }
+                    val latest = library.canonical(current) ?: return@setPositiveButton
+                    if (downloads.view(latest).mode != mode || latest.anchors() != current.anchors()) return@setPositiveButton
+                    downloads.delete(latest)
+                    disk.execute { runCatching { audio.order.forget(latest) } }
                 } catch (e: Exception) {
                     toast(Problem.message(e, "Файл не удалось удалить."))
                 }

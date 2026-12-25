@@ -826,7 +826,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }, 0, 48, 1f)
         val download = d.add(actions, EpisodeDownloadAction(app, d, {
             app.downloads.view(episode)
-        }, { app.requestDownload(episode) }, { app.downloads.cancel(episode) }), 48, 48)
+        }, { app.requestDownload(episode) }, { app.cancelDownload(episode) }), 48, 48)
         previewDownload = episode to download
         download.bind(app.downloads.view(episode))
         d.add(actions, d.compactAction("share", EpisodeShare.LABEL, d.accent, d.tint) {
@@ -1073,14 +1073,15 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
 
     fun bindDownload(key: String, structural: Boolean) {
         previewDownload?.let { (episode, button) ->
-            if (key.isEmpty() || key == episodeKey(episode)) button.bind(app.downloads.view(episode))
+            if (key.isEmpty() || key in episodeKeys(episode)) button.bind(app.downloads.view(episode))
         }
         if (structural && app.offlineShelf && app.preview == null && !app.expanded && !app.adding && app.channel == null) {
             show(scroll?.scrollY ?: 0)
         } else if (key.isEmpty()) {
             transfers.values.forEach { (episode, label) -> renderTransfer(episode, label) }
         } else {
-            transfers[key]?.let { (episode, label) -> renderTransfer(episode, label) }
+            transfers.values.filter { (episode, _) -> key in episodeKeys(episode) }
+                .forEach { (episode, label) -> renderTransfer(episode, label) }
         }
     }
 

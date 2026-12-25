@@ -34,7 +34,7 @@ internal class DownloadOrder(context: Context) {
 
     private fun manual(ready: List<Podcast.Episode>): List<Podcast.Episode> {
         val rank = ranks.withIndex().associate { it.value to it.index }
-        return ready.sortedBy { rank[episodeKey(it)] ?: Int.MAX_VALUE } // Preserve existing manual order.
+        return ready.sortedBy { episodeKeys(it).mapNotNull(rank::get).minOrNull() ?: Int.MAX_VALUE } // Preserve existing manual order.
     }
 
     /** Change only presentation mode. The durable manual ranks are never rewritten by date sorting. */
@@ -52,7 +52,7 @@ internal class DownloadOrder(context: Context) {
         val to = keys.indexOf(target)
         if (from < 0 || to < 0 || from == to || keys.size > LIMIT) return null
         keys.add(to, keys.removeAt(from))
-        val current = keys.toHashSet()
+        val current = ready.flatMapTo(hashSetOf(), ::episodeKeys)
         return (ranks.filterNot(current::contains) + keys).takeIf { it.size <= LIMIT }
     }
 
@@ -72,8 +72,8 @@ internal class DownloadOrder(context: Context) {
     }
 
     fun forget(episode: Podcast.Episode): Boolean {
-        val key = episodeKey(episode)
-        return key !in ranks || replace(ranks.filterNot { it == key })
+        val keys = episodeKeys(episode).toSet()
+        return ranks.none { it in keys } || replace(ranks.filterNot { it in keys })
     }
 
     private companion object { const val LIMIT = 50_000 }

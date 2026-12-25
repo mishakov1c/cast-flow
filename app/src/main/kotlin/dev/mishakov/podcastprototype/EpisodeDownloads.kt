@@ -38,7 +38,8 @@ internal fun episodeKey(source: String, audio: String): String {
         (it.toInt() and 255).toString(16).padStart(2, '0')
     }
 }
-internal fun episodeKey(episode: Podcast.Episode) = episodeKey(episode.source, episode.audio)
+internal fun episodeKey(episode: Podcast.Episode) = episodeKey(episode.source, episode.storageAudio)
+internal fun episodeKeys(episode: Podcast.Episode) = episode.anchors().map { episodeKey(episode.source, it) }
 
 /** Only completed files become visible; a durable intent marks interrupted work after process death. */
 internal class DownloadFiles(private val root: File, private val free: () -> Long = { root.usableSpace }) {
@@ -155,17 +156,27 @@ internal class EpisodeDownloads private constructor(context: Context) {
         if (listeners.isNotEmpty()) main.post { listeners.forEach { it(id, structural) } }
     }
 
-    @Synchronized fun view(episode: Podcast.Episode) = viewKey(episodeKey(episode))
-    @Synchronized fun viewKey(id: String): TransferView = tasks[id]?.view ?: failures[id] ?: files.snapshot(id)
-    @Synchronized fun offline(episode: Podcast.Episode) = files.audio(episodeKey(episode))
-    @Synchronized fun retain(episode: Podcast.Episode): Boolean {
-        val id = episodeKey(episode)
-        return id in tasks || files.audio(id) != null || files.snapshot(id).mode == TransferMode.FAILED
+    @Synchronized fun view(episode: Podcast.Episode): TransferView {
+        val ids = episodeKeys(episode)
+        val views = ids.map(::viewKey)
+        // A complete alias is playable even while an older duplicate task finishes.
+        return views.firstOrNull { it.mode == TransferMode.READY }
+            ?: views.firstOrNull { it.mode == TransferMode.DOWNLOADING }
+            ?: views.firstOrNull { it.mode == TransferMode.QUEUED }
+            ?: views.firstOrNull { it.mode == TransferMode.FAILED }
+            ?: TransferView(TransferMode.NONE)
     }
+    @Synchronized fun viewKey(id: String): TransferView = tasks[id]?.view ?: failures[id] ?: files.snapshot(id)
+    @Synchronized fun offline(episode: Podcast.Episode): File? =
+        episodeKeys(episode).firstNotNullOfOrNull(files::audio)
+    @Synchronized fun retain(episode: Podcast.Episode): Boolean =
+        episodeKeys(episode).any { id -> id in tasks || files.audio(id) != null ||
+            files.snapshot(id).mode == TransferMode.FAILED }
+
 
     @Synchronized fun enqueue(episode: Podcast.Episode, transport: Transport): Boolean {
         val id = episodeKey(episode)
-        if (id in tasks || files.audio(id) != null) return false
+        if (episodeKeys(episode).any { it in tasks || files.audio(it) != null }) return false
         if (tasks.size >= MAX_QUEUE) throw Problem("В очереди уже 8 выпусков. Дождитесь загрузки или отмените одну.")
         files.prepare(id)
         failures.remove(id)
@@ -251,7 +262,7 @@ internal class EpisodeDownloads private constructor(context: Context) {
     }
 
     @Synchronized fun cancel(episode: Podcast.Episode) {
-        tasks[episodeKey(episode)]?.let { removeTask(it, interrupted = false) }
+        episodeKeys(episode).mapNotNull(tasks::get).forEach { removeTask(it, interrupted = false) }
     }
 
     @Synchronized fun cancelAll(interrupted: Boolean) {
@@ -259,22 +270,24 @@ internal class EpisodeDownloads private constructor(context: Context) {
     }
 
     @Synchronized fun delete(episode: Podcast.Episode) {
-        val id = episodeKey(episode)
-        tasks[id]?.let { removeTask(it, interrupted = false) }
-        files.delete(id)
-        failures.remove(id)
-        inform(id, true)
+        for (id in episodeKeys(episode)) {
+            tasks[id]?.let { removeTask(it, interrupted = false) }
+            files.delete(id)
+            failures.remove(id)
+            inform(id, true)
+        }
     }
 
-    @Synchronized fun unusable(episode: Podcast.Episode) {
-        val id = episodeKey(episode)
+    @Synchronized fun unusable(episode: Podcast.Episode, actualCopy: File? = offline(episode)) {
+        val id = actualCopy?.name?.substringBefore('.') ?: return
+        if (id !in episodeKeys(episode)) return
         runCatching { files.reject(id) }
         inform(id, true)
     }
 
     @Synchronized fun prune(episodes: List<Podcast.Episode>) {
         if (tasks.isEmpty()) {
-            val known = episodes.mapTo(hashSetOf(), ::episodeKey)
+            val known = episodes.flatMapTo(hashSetOf(), ::episodeKeys)
             files.pruneUnreferenced(known)
             failures.keys.retainAll(known)
         }
