@@ -3,16 +3,16 @@
   "repository": "mishakov1c/cast-flow",
   "releases": [
     {
-      "tag_name": "v1.2.0",
+      "tag_name": "v1.2.1",
       "draft": false,
       "prerelease": false,
       "assets": [
         {
-          "name": "Castflow-1.2.0.apk",
-          "browser_download_url": "https://github.com/mishakov1c/cast-flow/releases/download/v1.2.0/Castflow-1.2.0.apk",
+          "name": "Castflow-1.2.1.apk",
+          "browser_download_url": "https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1/Castflow-1.2.1.apk",
           "state": "uploaded",
-          "size": 1546241,
-          "digest": "sha256:dfd1da4881a076cd1340e23b5ea6001698f51be813fb06ead0b94ed0db05ccf0"
+          "size": 1558529,
+          "digest": "sha256:6f958cb4d9de3784cac68278491d542b0251213180e54f28e58cbcc013fcbddc"
         }
       ]
     },
