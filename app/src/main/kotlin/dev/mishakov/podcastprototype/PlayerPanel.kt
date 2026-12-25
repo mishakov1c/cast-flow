@@ -204,7 +204,7 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
         d.add(row, d.action("back15", "Назад на 15 секунд", d.accent, Color.TRANSPARENT) {
             app.seekPlayback(player.position - 15_000L)
         }, 48, 48)
-        primary = d.add(row, d.action("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), 48, 48)
+        primary = d.add(row, d.compactAction("play", "Воспроизвести", d.buttonText, d.accent, app::togglePlayback), 48, 48)
         d.add(row, d.action("ahead30", "Вперёд на 30 секунд", d.accent, Color.TRANSPARENT) {
             app.seekPlayback(player.position + 30_000L)
         }, 48, 48)

@@ -126,6 +126,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     private var previewPlay: Pair<Podcast.Episode, Button>? = null
+    private var previewDownload: Pair<Podcast.Episode, EpisodeDownloadAction>? = null
     private val transfers = mutableMapOf<String, Pair<Podcast.Episode, TextView>>()
     private val history = ArrayDeque<Anchor>()
     private var rssSheet: Dialog? = null
@@ -259,6 +260,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         coversReady = false
         shell.removeAllViews()
         previewPlay = null
+        previewDownload = null
         transfers.clear()
         submit = null
         address = null
@@ -815,14 +817,22 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             d.gap(body, 8)
             d.line(body, d.label(metadata.joinToString("  ·  "), 14, d.muted)).gravity = Gravity.CENTER
         }
-        d.gap(body, 18)
+        d.gap(body, 10)
         val actions = d.line(body, d.box(true))
-        previewPlay = episode to d.add(actions, d.cta("Слушать") { app.play(episode, app.offlineShelf) }, 0, AUTO, 1f)
-        d.gap(actions, 12)
-        d.add(actions, d.action("share", EpisodeShare.LABEL, d.accent, d.tint) {
+        // Adjacent 48dp targets do not overlap. Each visible circle is inset by 8dp,
+        // so the visible surfaces stay 16dp apart (including the right edge of Play).
+        previewPlay = episode to d.add(actions, d.compactPlay("Слушать") {
+            app.play(episode, app.offlineShelf)
+        }, 0, 48, 1f)
+        val download = d.add(actions, EpisodeDownloadAction(app, d, {
+            app.downloads.view(episode)
+        }, { app.requestDownload(episode) }, { app.downloads.cancel(episode) }), 48, 48)
+        previewDownload = episode to download
+        download.bind(app.downloads.view(episode))
+        d.add(actions, d.compactAction("share", EpisodeShare.LABEL, d.accent, d.tint) {
             app.shareEpisode(episode)
-        }, 52, 52)
-        d.gap(body, 22)
+        }, 48, 48)
+        d.gap(body, 14)
         d.line(body, d.label("Описание выпуска", 17, d.text, true))
         d.gap(body, 8)
         d.line(body, d.label(episode.description.ifBlank { "Автор не добавил описание к выпуску." }, 16, d.text))
@@ -1062,6 +1072,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     }
 
     fun bindDownload(key: String, structural: Boolean) {
+        previewDownload?.let { (episode, button) ->
+            if (key.isEmpty() || key == episodeKey(episode)) button.bind(app.downloads.view(episode))
+        }
         if (structural && app.offlineShelf && app.preview == null && !app.expanded && !app.adding && app.channel == null) {
             show(scroll?.scrollY ?: 0)
         } else if (key.isEmpty()) {

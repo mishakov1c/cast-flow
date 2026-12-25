@@ -14,6 +14,7 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.RippleDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -113,6 +114,37 @@ class Design(private val context: Context) {
             tap(this, accent, 17, null, action)
         }
 
+    /** A 32dp visible surface inside a distinct, at least 48dp touch target. */
+    internal fun compactSurface(fill: Int, left: Int = 8, right: Int = 8,
+                                vertical: Int = 8): InsetDrawable {
+        val ripple = ColorStateList.valueOf(if (dark) 0x25FFFFFF else 0x170F0F21)
+        val surface = RippleDrawable(ripple, rounded(fill, 16), rounded(Color.WHITE, 16))
+        return InsetDrawable(surface, dp(left), dp(vertical), dp(right), dp(vertical))
+    }
+
+    internal fun compactAction(glyph: String, name: String, ink: Int, fill: Int, click: () -> Unit) =
+        symbol(glyph, ink).apply {
+            glyphDp = 22
+            background = compactSurface(fill)
+            minimumWidth = dp(48)
+            minimumHeight = dp(48)
+            isFocusable = true
+            contentDescription = name
+            setOnClickListener { click() }
+        }
+
+    internal fun compactPlay(label: String, action: () -> Unit) =
+        cta(label, action).apply {
+            background = compactSurface(accent, left = 0)
+            minimumWidth = dp(48)
+            minHeight = dp(48)
+            includeFontPadding = false
+            // Keep text at the existing 16sp; allow the accessible font to remain legible.
+            setPadding(dp(8), 0, dp(16), 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+
     fun symbol(name: String, ink: Int) = Symbol(context, name, ink)
 
     fun action(glyph: String, name: String, ink: Int, fill: Int, click: () -> Unit) =
@@ -127,6 +159,7 @@ class Design(private val context: Context) {
             it.strokeJoin = Paint.Join.ROUND
         }
         private val path = Path()
+        internal var glyphDp: Int? = null
 
         fun set(name: String, description: String, ink: Int = pen.color) {
             if (pen.color != ink) {
@@ -146,7 +179,7 @@ class Design(private val context: Context) {
         override fun onDraw(canvas: Canvas) {
             val size = minOf(width, height).toFloat()
             val density = resources.displayMetrics.density
-            val icon = when (glyph) {
+            val icon = glyphDp?.let { it * density } ?: when (glyph) {
                 "back15", "ahead30" -> 34f * density
                 "add" -> 24f * density
                 else -> maxOf(density * 23f, size * 0.53f)
@@ -271,6 +304,12 @@ class Design(private val context: Context) {
                 "description" -> repeat(3) { i ->
                     val y = 6f + i * 6f
                     canvas.drawLine(4f, y, if (i == 2) 15f else 20f, y, pen)
+                }
+                "check" -> {
+                    pen.strokeWidth = 2.5f
+                    path.moveTo(5f, 12f)
+                    path.lineTo(10f, 17f)
+                    path.lineTo(19f, 7f)
                 }
                 "downloaded" -> {
                     canvas.drawCircle(12f, 12f, 9.4f, pen)
