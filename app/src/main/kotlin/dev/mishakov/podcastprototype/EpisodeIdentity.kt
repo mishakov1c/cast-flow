@@ -35,13 +35,11 @@ internal object EpisodeIdentity {
         val used = known.toMutableSet()
         val result = mutableListOf<Resolved>()
         for (items in incoming.filter { it.guid.isNotEmpty() }.groupBy { it.guid }.values) {
-            val first = items.first()
-            if (items.any { other ->
-                    (first.title.isNotBlank() && other.title.isNotBlank() && first.title != other.title) ||
-                    (first.published > 0 && other.published > 0 && first.published != other.published) ||
-                    (first.seconds > 0 && other.seconds > 0 && first.seconds != other.seconds) ||
-                    (first.page.isNotBlank() && other.page.isNotBlank() && first.page != other.page)
-                }) throw Problem("RSS использует одинаковый GUID для разных выпусков. Обновление не применено.")
+            if (items.map { it.title }.filter { it.isNotBlank() }.distinct().size > 1 ||
+                items.map { it.published }.filter { it > 0 }.distinct().size > 1 ||
+                items.map { it.seconds }.filter { it > 0 }.distinct().size > 1 ||
+                items.map { it.page }.filter { it.isNotBlank() }.distinct().size > 1)
+                throw Problem("RSS использует одинаковый GUID для разных выпусков. Обновление не применено.")
         }
         val unique = incoming.distinctBy { if (it.guid.isNotEmpty()) "g:" + it.guid else "a:" + it.audio }
         val fingerprints = unique.groupingBy(::fingerprint).eachCount()

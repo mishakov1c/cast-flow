@@ -40,6 +40,8 @@ class EpisodeIdentityTest {
         assertEquals(2, collision.episodes.size)
         assertThrows(Problem::class.java) { parse(item("one","duplicate") +
             item("two","duplicate").replace("Одинаковое название","Другой выпуск")) }
+        assertThrows(Problem::class.java) { parse(item("one","duplicate").replace("Одинаковое название","") +
+            item("two","duplicate") + item("three","duplicate").replace("Одинаковое название","Другой выпуск")) }
     }
 
     @Test fun guidChangeUsesLatestNetworkUrlAndStableKeyAcrossRestart() {

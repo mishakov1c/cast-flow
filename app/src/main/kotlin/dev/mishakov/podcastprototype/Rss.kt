@@ -288,6 +288,14 @@ object Rss {
                                 (before.page.isNotBlank() && it.page.isNotBlank() && before.page != it.page)))
                             reject("RSS использует одинаковый GUID для разных выпусков. Обновление не применено.")
                         if (before == null) { identities[identity] = it; items.add(it) }
+                        else if (it.guid.isNotEmpty()) {
+                            // Accumulate missing evidence so later conflicting items cannot hide
+                            // behind an earlier incomplete entry carrying the same GUID.
+                            if (before.title.isBlank()) before.title = it.title
+                            if (before.published <= 0) before.published = it.published
+                            if (before.seconds <= 0) before.seconds = it.seconds
+                            if (before.page.isBlank()) before.page = it.page
+                        }
                     }
                 }
                 item = null
