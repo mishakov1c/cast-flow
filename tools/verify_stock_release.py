@@ -25,8 +25,17 @@ def guard():
     assert command('shell','getprop','ro.build.version.sdk').strip()=='35'
 
 def switch_root(enable):
-    guard(); command('root' if enable else 'unroot'); command('wait-for-device'); guard()
-    assert command('shell','id','-u').strip()==('0' if enable else '2000')
+    desired='0' if enable else '2000'
+    for attempt in range(5):
+        command('wait-for-device'); guard()
+        if command('shell','id','-u',check=False).strip()==desired: return
+        # adbd can close the command channel while restarting. Reconnect and check the
+        # actual UID; never assume root/unroot succeeded solely from an acknowledgement.
+        command('root' if enable else 'unroot',check=False)
+        time.sleep(1)
+        command('wait-for-device'); guard()
+        if command('shell','id','-u',check=False).strip()==desired:return
+    raise RuntimeError('adbd did not switch to required UID '+desired)
 
 def sha(p): return hashlib.sha256(pathlib.Path(p).read_bytes()).hexdigest()
 def key(url): return hashlib.sha256((SRC+'\x00'+url).encode()).hexdigest()
