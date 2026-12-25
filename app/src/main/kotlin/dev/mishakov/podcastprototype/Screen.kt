@@ -605,7 +605,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         address?.isEnabled = !busy
         submit?.text = if (busy) "Отменить" else "Добавить подкаст"
         if (busy) refresh?.set("stop", "Отменить обновление")
-        else refresh?.set("refresh", "Обновить выпуски")
+        else refresh?.set("refresh", if (app.timeline && app.channel == null) "Обновить все подписки" else "Обновить выпуски")
         message?.let {
             it.setTextColor(d.muted)
             it.text = if (busy) "Загружаем выпуски…" else ""

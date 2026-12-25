@@ -93,7 +93,19 @@ internal class ManualRefreshHarness {
         if (v is ViewGroup) for (i in 0 until v.childCount) yieldAll(views(v.getChildAt(i)))
     }
     private fun click(app: MainActivity, label: String) {
-        assertTrue(views(app.window.decorView).first { it.contentDescription == label }.performClick())
+        val all = views(app.window.decorView).toList()
+        val control = all.firstOrNull { it.contentDescription == label }
+            ?: error("Missing visible action $label; controls=" + all.mapNotNull { it.contentDescription })
+        assertTrue(control.performClick())
+    }
+    private fun clickRefresh(app: MainActivity) {
+        assertTrue(app.timeline)
+        val all = views(app.window.decorView).toList()
+        val control = all.firstOrNull { it.contentDescription == "Обновить все подписки" }
+            // Exact stable relabels the same refresh control after the first run.
+            ?: all.firstOrNull { it.contentDescription == "Обновить выпуски" }
+            ?: error("Missing visible refresh control: " + all.mapNotNull { it.contentDescription })
+        assertTrue(control.performClick())
     }
     private fun has(app: MainActivity, text: String) = views(app.window.decorView).filterIsInstance<TextView>()
         .any { it.text.toString().contains(text) }
@@ -143,7 +155,7 @@ internal class ManualRefreshHarness {
                 repeat(2) { run ->
                     resetMetrics()
                     val start = SystemClock.elapsedRealtime()
-                    scenario.onActivity { click(it, "Обновить все подписки") }
+                    scenario.onActivity { clickRefresh(it) }
                     if (candidate && run == 0) {
                         waitFor(scenario, "fast feed did not arrive before slow feed") {
                             it.fetching && it.library.shows.getValue(sources[4]).episodes.size == 2 &&
@@ -175,7 +187,7 @@ internal class ManualRefreshHarness {
                 }
                 if (candidate) {
                     resetMetrics(); longWait = true
-                    scenario.onActivity { click(it, "Обновить все подписки") }
+                    scenario.onActivity { clickRefresh(it) }
                     waitFor(scenario, "cancel state not shown") { it.fetching && calls.get() > 0 }
                     scenario.onActivity { click(it, "Отменить обновление") }
                     waitFor(scenario, "cancel not shown") { !it.fetching && has(it, "Обновление отменено") }
@@ -183,7 +195,7 @@ internal class ManualRefreshHarness {
                     longWait = false
                     waitFor(scenario, "canceled transports not released") { simultaneous.get() == 0 }
                     resetMetrics()
-                    scenario.onActivity { click(it, "Обновить все подписки") }
+                    scenario.onActivity { clickRefresh(it) }
                     waitFor(scenario, "retry after cancel failed") { !it.fetching && has(it, "Ошибки: 1") }
                     assertEquals(7, calls.get())
                     assertEquals(6, notModified.get())
