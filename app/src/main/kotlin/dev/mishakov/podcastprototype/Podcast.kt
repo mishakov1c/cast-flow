@@ -30,13 +30,19 @@ class Podcast(
         @JvmField val published: Long,
         @JvmField val description: String,
         @JvmField val artwork: String,
-        @JvmField val page: String = ""
+        @JvmField val page: String = "",
+        @JvmField val guid: String = "",
+        internal val storageAudio: String = audio,
+        internal val alternateAudio: List<String> = emptyList()
     ) {
         @JvmOverloads constructor(
             source: String, show: String, title: String, audio: String, seconds: Int, published: Long,
             description: String = ""
         ) : this(source, show, title, audio, seconds, published, description, "")
 
-        fun same(other: Episode?): Boolean = other != null && source == other.source && audio == other.audio
+        internal fun anchors(): List<String> = listOf(storageAudio) + alternateAudio
+        fun same(other: Episode?): Boolean = other != null && source == other.source &&
+            (storageAudio == other.storageAudio || storageAudio in other.alternateAudio ||
+                other.storageAudio in alternateAudio || alternateAudio.any { it in other.alternateAudio })
     }
 }

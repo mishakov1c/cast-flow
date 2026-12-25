@@ -62,10 +62,11 @@ internal class PlaybackRuntime private constructor(private val context: Context)
         private var speed = 10
         override fun prepare(address: String, events: Playback.Events) {
             val selected = requireNotNull(player.episode)
+            var localFile: java.io.File? = null
             val playerEngine = engine ?: AndroidEngine(
                 network ?: Transport(),
-                localCopy = { downloads.offline(selected) },
-                localUnavailable = { downloads.unusable(selected) },
+                localCopy = { downloads.offline(selected).also { localFile = it } },
+                localUnavailable = { downloads.unusable(selected, localFile) },
                 wakeContext = context,
                 allowNetworkFallback = !localOnly
             ).also { engine = it }
@@ -94,7 +95,15 @@ internal class PlaybackRuntime private constructor(private val context: Context)
 
     fun canRefreshFeeds() = watchers.values.none { it.blocksRefresh() }
 
-    fun updateLibrary(state: Library.State) { library = state }
+    fun updateLibrary(state: Library.State) {
+        library = state
+        // Refresh the model's metadata/URL without selecting again, stopping, or changing
+        // the decoder or current position. Active network/physical file handles stay open.
+        player.episode?.let { selected -> state.canonical(selected)?.let { current ->
+            player.episode = current
+            if (followsDownloads) rememberOrigin(current, true)
+        } }
+    }
 
     fun readyDownloads(items: List<Podcast.Episode>): List<Podcast.Episode> =
         items.filter { downloads.offline(it) != null }
@@ -117,7 +126,7 @@ internal class PlaybackRuntime private constructor(private val context: Context)
         if (restored) return
         restored = true
         if (player.episode == null) state.last?.let {
-            val downloaded = preferences.getString("downloads-origin", "") == episodeKey(it) &&
+            val downloaded = preferences.getString("downloads-origin", "") in episodeKeys(it) &&
                 downloads.offline(it) != null
             select(it, state.position(it), downloaded = downloaded)
         }
@@ -221,7 +230,7 @@ internal class PlaybackRuntime private constructor(private val context: Context)
                     watchers.values.toList().forEach { it.persistenceError() }
                     return@post
                 }
-                val id = episodeKey(episode)
+                val id = library.canonicalKey(episode)
                 if (value) library.listened.add(id) else library.listened.remove(id)
                 watchers.values.toList().forEach { it.listenedChanged(episode, value) }
             }

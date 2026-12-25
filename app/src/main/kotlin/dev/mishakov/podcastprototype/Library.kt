@@ -18,7 +18,9 @@ class Library(context: Context) : SQLiteOpenHelper(
         val listened = hashSetOf<String>()
         internal val rssAliases = linkedMapOf<String, String>()
         internal fun sourceFor(url: String): String? = url.takeIf { shows.containsKey(it) } ?: rssAliases[url]
-        fun listenedTo(episode: Podcast.Episode) = episodeKey(episode) in listened
+        internal fun canonical(episode: Podcast.Episode): Podcast.Episode? = feed.firstOrNull { it.same(episode) }
+        internal fun canonicalKey(episode: Podcast.Episode) = episodeKey(canonical(episode) ?: episode)
+        fun listenedTo(episode: Podcast.Episode) = canonicalKey(episode) in listened
         @JvmField var last: Podcast.Episode? = null
 
         fun position(episode: Podcast.Episode): Int =
@@ -63,6 +65,20 @@ class Library(context: Context) : SQLiteOpenHelper(
             db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_episode_insert AFTER INSERT ON episodes BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source=new.channel AND endpoint IS NOT NULL; END")
             db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_episode_delete AFTER DELETE ON episodes BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source=old.channel AND endpoint IS NOT NULL; END")
             db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_episode_metadata AFTER UPDATE OF name,seconds,published,description,artwork,page,audio,channel ON episodes BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE (source=old.channel OR source=new.channel) AND endpoint IS NOT NULL; END")
+            // Optional schema-6 extension. Anchor rows keep their original PK and file hash;
+            // aliases are physical legacy rows, not deleted/rekeyed files. Both foreign keys
+            // clear stale mapping when a pre-identity client replaces RSS rows.
+            db.beginTransaction()
+            try {
+                db.execSQL("CREATE TABLE IF NOT EXISTS episode_identity(channel TEXT NOT NULL, anchor TEXT NOT NULL, canonical TEXT NOT NULL, guid TEXT NOT NULL DEFAULT '', latest TEXT NOT NULL, PRIMARY KEY(channel,anchor), FOREIGN KEY(channel,anchor) REFERENCES episodes(channel,audio) ON DELETE CASCADE, FOREIGN KEY(channel,canonical) REFERENCES episodes(channel,audio) ON DELETE CASCADE)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS episode_identity_canonical ON episode_identity(channel,canonical)")
+                // New/legacy rows need one full response to learn GUIDs. A feed with no GUID
+                // still gets a durable sidecar row, so this never disables later valid 304s.
+                db.execSQL("UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source IN (SELECT DISTINCT e.channel FROM episodes e LEFT JOIN episode_identity i ON i.channel=e.channel AND i.anchor=e.audio WHERE i.anchor IS NULL)")
+                db.execSQL("INSERT OR IGNORE INTO episode_identity(channel,anchor,canonical,latest) SELECT channel,audio,audio,audio FROM episodes")
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+
         }
     }
 
@@ -96,20 +112,21 @@ class Library(context: Context) : SQLiteOpenHelper(
                 val url = channels.getString(0)
                 val title = channels.getString(1)
                 val entries = mutableListOf<Podcast.Episode>()
-                db.rawQuery("SELECT name,audio,seconds,published,lastMs,touched,description,listened,artwork,page FROM episodes " +
-                    "WHERE channel=? ORDER BY rowid", arrayOf(url)).use { rows ->
-                    while (rows.moveToNext()) {
-                        val ep = Podcast.Episode(url, title, rows.getString(0), rows.getString(1),
-                            rows.getInt(2), rows.getLong(3), rows.getString(6), rows.getString(8), rows.getString(9))
-                        entries.add(ep)
-                        val offset = rows.getInt(4)
-                        if (offset > 0) state.positions[ep] = offset
-                        if (rows.getInt(7) == 1) state.listened.add(episodeKey(ep))
-                        val touched = rows.getLong(5)
-                        if (touched > latest) {
-                            latest = touched
-                            state.last = ep
-                        }
+                val stored = stored(db, url, title)
+                val anchors = stored.mapTo(hashSetOf()) { it.episode.storageAudio }
+                val groups = stored.groupBy { if (it.canonical in anchors) it.canonical else it.episode.storageAudio }
+                for ((canonical, members) in groups) {
+                    val old = members.first { it.episode.storageAudio == canonical }
+                    val value = old.episode
+                    val ep = Podcast.Episode(url, title, value.title, value.audio, value.seconds,
+                        value.published, value.description, value.artwork, value.page, value.guid,
+                        canonical, members.map { it.episode.storageAudio }.filter { it != canonical })
+                    entries.add(ep)
+                    if (old.position > 0) state.positions[ep] = old.position.toInt()
+                    if (old.listened == 1) state.listened.add(episodeKey(ep))
+                    if (old.touched > latest) {
+                        latest = old.touched
+                        state.last = ep
                     }
                 }
                 state.shows[url] = Podcast(url, title, entries, channels.getString(2), channels.getString(3))
@@ -135,7 +152,8 @@ class Library(context: Context) : SQLiteOpenHelper(
             val valid = it.getString(1)?.let { endpoint ->
                 FeedValidator(endpoint, it.getString(2), it.getString(3)).takeIf { value -> value.usable }
             }?.takeIf {
-                db.rawQuery("SELECT 1 FROM episodes WHERE channel=? LIMIT 1", arrayOf(source)).use { rows -> rows.moveToFirst() }
+                db.rawQuery("SELECT 1 FROM episodes WHERE channel=? LIMIT 1", arrayOf(source)).use { rows -> rows.moveToFirst() } &&
+                    db.rawQuery("SELECT 1 FROM episodes e LEFT JOIN episode_identity i ON i.channel=e.channel AND i.anchor=e.audio WHERE e.channel=? AND i.anchor IS NULL LIMIT 1", arrayOf(source)).use { !it.moveToFirst() }
             }
             RefreshSnapshot(it.getString(0), valid)
         }
@@ -168,7 +186,18 @@ class Library(context: Context) : SQLiteOpenHelper(
         } finally { db.endTransaction() }
     }
 
-    private data class Previous(val position: Long, val touched: Long, val episode: Podcast.Episode, val listened: Int)
+    private fun stored(db: SQLiteDatabase, source: String, title: String): List<EpisodeIdentity.Stored> =
+        db.rawQuery("SELECT e.audio,e.lastMs,e.touched,e.description,e.name,e.seconds,e.published,e.listened,e.artwork,e.page,i.guid,i.latest,i.canonical FROM episodes e LEFT JOIN episode_identity i ON i.channel=e.channel AND i.anchor=e.audio WHERE e.channel=? ORDER BY e.rowid", arrayOf(source)).use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val anchor = c.getString(0)
+                    val ep = Podcast.Episode(source, title, c.getString(4), c.getString(11) ?: anchor,
+                        c.getInt(5), c.getLong(6), c.getString(3), c.getString(8), c.getString(9),
+                        c.getString(10).orEmpty(), anchor)
+                    add(EpisodeIdentity.Stored(ep, c.getString(12) ?: anchor, c.getLong(1), c.getLong(2), c.getInt(7)))
+                }
+            }
+        }
 
     @Throws(Problem::class)
     @JvmOverloads
@@ -176,20 +205,14 @@ class Library(context: Context) : SQLiteOpenHelper(
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val previous = mutableMapOf<String, Previous>()
             val where = arrayOf(show.source)
-            db.rawQuery("SELECT audio,lastMs,touched,description,name,seconds,published,listened,artwork,page FROM episodes WHERE channel=? ORDER BY rowid", where).use { c ->
-                while (c.moveToNext()) {
-                    val episode = Podcast.Episode(show.source, show.title, c.getString(4), c.getString(0),
-                        c.getInt(5), c.getLong(6), c.getString(3), c.getString(8), c.getString(9))
-                    previous[episode.audio] = Previous(c.getLong(1), c.getLong(2), episode, c.getInt(7))
-                }
-            }
+            val previous = stored(db, show.source, show.title)
             val exists = db.rawQuery("SELECT 1 FROM podcasts WHERE url=?", where).use { it.moveToFirst() }
             if (!refresh && (exists || sourceFor(db, show.source) != null ||
                     show.confirmedRssAlias?.let { sourceFor(db, it) != null } == true)) throw Problem(Problem.DUPLICATE)
             if (!exists && refresh) throw Problem("Подписка больше не доступна.")
             if (show.episodes.isEmpty()) throw Problem(Problem.EMPTY)
+            val resolved = EpisodeIdentity.resolve(show.source, show.episodes, previous, keepOffline)
             val row = ContentValues().apply {
                 put("name", show.title)
                 put("artwork", Link.artworkOrEmpty(show.artwork))
@@ -202,29 +225,35 @@ class Library(context: Context) : SQLiteOpenHelper(
                 row.put("url", show.source)
                 db.insertOrThrow("podcasts", null, row)
             }
-            val newAudio = show.episodes.mapTo(hashSetOf()) { it.audio }
-            val retained = if (refresh) previous.values.filter {
-                it.episode.audio !in newAudio &&
-                    (it.position > 0 || it.touched > 0 || it.listened != 0 || keepOffline(it.episode))
-            }.map { it.episode } else emptyList()
-            for (episode in show.episodes + retained) {
+            fun putEpisode(episode: Podcast.Episode, anchor: String, position: Long, touched: Long, listened: Int) {
                 row.clear()
                 row.put("channel", show.source)
                 row.put("name", episode.title)
                 row.put("published", episode.published)
                 row.put("seconds", episode.seconds)
-                row.put("audio", episode.audio)
-                val old = previous[episode.audio]
-                if (old != null) {
-                    row.put("lastMs", old.position)
-                    row.put("touched", old.touched)
-                    row.put("listened", old.listened)
-                }
-                val description = episode.description.ifEmpty { old?.episode?.description.orEmpty() }
-                row.put("description", description)
+                row.put("audio", anchor)
+                row.put("lastMs", position)
+                row.put("touched", touched)
+                row.put("listened", listened)
+                row.put("description", episode.description)
                 row.put("artwork", Link.artworkOrEmpty(episode.artwork))
                 row.put("page", EpisodeShare.publicLink(episode.page))
                 db.insertOrThrow("episodes", null, row)
+            }
+            for (item in resolved) {
+                putEpisode(item.episode, item.anchor, item.position, item.touched, item.listened)
+                // Preserve the original alias rows (including independent historical positions).
+                // A legacy binary can still see both copies; the new UI shows the canonical item.
+                for (alias in item.aliases) putEpisode(alias.episode, alias.episode.storageAudio,
+                    alias.position, alias.touched, alias.listened)
+            }
+            for (item in resolved) {
+                for (anchor in listOf(item.anchor) + item.aliases.map { it.episode.storageAudio }) {
+                    db.insertOrThrow("episode_identity", null, ContentValues().apply {
+                        put("channel", show.source); put("anchor", anchor); put("canonical", item.anchor)
+                        put("guid", item.episode.guid); put("latest", item.episode.audio)
+                    })
+                }
             }
             show.confirmedRssAlias?.let { alias ->
                 // A refresh must not rewrite identities or join previously separate subscriptions.
@@ -239,18 +268,37 @@ class Library(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    private fun canonicalAnchor(db: SQLiteDatabase, episode: Podcast.Episode): String =
+        db.rawQuery("SELECT canonical FROM episode_identity WHERE channel=? AND anchor=?",
+            arrayOf(episode.source, episode.storageAudio)).use {
+            if (it.moveToFirst()) it.getString(0) else episode.storageAudio
+        }
+
     fun position(episode: Podcast.Episode, positionMs: Int) {
         val values = ContentValues().apply {
             put("lastMs", positionMs.coerceAtLeast(0))
             put("touched", System.currentTimeMillis())
         }
-        writableDatabase.update("episodes", values, "channel=? AND audio=?", arrayOf(episode.source, episode.audio))
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.update("episodes", values, "channel=? AND audio=?", arrayOf(episode.source, canonicalAnchor(db, episode)))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
     }
 
     fun markListened(episode: Podcast.Episode, value: Boolean): Boolean {
         val fields = ContentValues().apply { put("listened", if (value) 1 else 0) }
-        return writableDatabase.update("episodes", fields, "channel=? AND audio=?",
-            arrayOf(episode.source, episode.audio)) == 1
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val canonical = canonicalAnchor(db, episode)
+            val changed = db.update("episodes", fields,
+                "channel=? AND (audio=? OR audio IN (SELECT anchor FROM episode_identity WHERE channel=? AND canonical=?))",
+                arrayOf(episode.source, canonical, episode.source, canonical))
+            db.setTransactionSuccessful()
+            return changed > 0
+        } finally { db.endTransaction() }
     }
 
     fun remove(source: String) {
