@@ -4,6 +4,7 @@ package dev.mishakov.podcastprototype
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteConstraintException
 import android.database.sqlite.SQLiteOpenHelper
 import java.io.File
 
@@ -212,6 +213,10 @@ class Library(context: Context) : SQLiteOpenHelper(
                     show.confirmedRssAlias?.let { sourceFor(db, it) != null } == true)) throw Problem(Problem.DUPLICATE)
             if (!exists && refresh) throw Problem("Подписка больше не доступна.")
             if (show.episodes.isEmpty()) throw Problem(Problem.EMPTY)
+            // The RSS parser already filters repeated no-GUID enclosures. A caller bypassing
+            // the parser must not turn an invalid replacement into a successful partial write.
+            val legacy = show.episodes.filter { it.guid.isEmpty() }.map { it.audio }
+            if (legacy.size != legacy.toSet().size) throw SQLiteConstraintException("Duplicate episode enclosure")
             val resolved = EpisodeIdentity.resolve(show.source, show.episodes, previous, keepOffline)
             val row = ContentValues().apply {
                 put("name", show.title)

@@ -183,4 +183,27 @@ class EpisodeIdentityTest {
             assertEquals("",db.load().feed.single().guid)
         }
     }
+    @Test fun preIdentitySnapshotForcesExactlyOneFullReadEvenWithoutGuid() {
+        Library(context).use { db ->
+            db.save(feed(ep("one")),false)
+            val sql = db.writableDatabase
+            // Reproduce the exact pre-identity schema-6 shape and a valid legacy AC-020 validator.
+            sql.execSQL("DROP TABLE episode_identity")
+            sql.execSQL("UPDATE rss_snapshot SET endpoint=?,etag=? WHERE source=?",
+                arrayOf(source,"\"old-validator\"",source))
+        }
+        Library(context).use { db ->
+            val before = requireNotNull(db.refreshSnapshot(source))
+            assertNull(before.validator)
+            assertEquals(RefreshOutcome.UPDATED, db.commitRefresh(source,before,
+                FeedRead(feed(ep("one")),FeedValidator(source,"\"new-validator\"",null))) { false })
+        }
+        Library(context).use { db ->
+            val before = requireNotNull(db.refreshSnapshot(source))
+            assertNotNull(before.validator)
+            assertEquals(RefreshOutcome.UNCHANGED, db.commitRefresh(source,before,
+                FeedRead(null,before.validator)) { false })
+        }
+    }
+
 }

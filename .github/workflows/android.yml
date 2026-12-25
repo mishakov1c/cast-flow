@@ -286,7 +286,7 @@ jobs:
           python3 - <<'PY'
           import os, pathlib, xml.etree.ElementTree as xml
           root = pathlib.Path('app/build')
-          required = {'EpisodeIdentityTest': 7, 'EpisodeDownloadActionTest': 3, 'ApkUpdateTest': 7, 'UpdateCheckTest': 11, 'FeedRefreshTest': 5, 'TransportTest': 9, 'EpisodeArtworkUiTest': 4, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
+          required = {'EpisodeIdentityTest': 8, 'EpisodeDownloadActionTest': 3, 'ApkUpdateTest': 7, 'UpdateCheckTest': 11, 'FeedRefreshTest': 5, 'TransportTest': 9, 'EpisodeArtworkUiTest': 4, 'RssTest': 7, 'LaunchTest': 6, 'PlaybackTest': 4,
                       'LibraryTest': 1, 'PrototypeCompatibilityTest': 6, 'EpisodeDescriptionTest': 4,
                       'EpisodeDownloadTest': 5, 'PlaybackSpeedTest': 2, 'CastflowScreenshotsTest': 13, 'DownloadOrderTest': 5, 'OpmlTest': 5,
                       'OpmlLibraryTest': 2, 'OpmlUiTest': 1, 'CatalogAliasTest': 4, 'CatalogClientTest': 12}
