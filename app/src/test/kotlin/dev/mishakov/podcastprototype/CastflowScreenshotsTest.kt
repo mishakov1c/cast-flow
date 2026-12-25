@@ -306,7 +306,7 @@ class CastflowScreenshotsTest {
         try {
             Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
                 val app = c.get()
-                app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.1"))) }
+                app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.2"))) }
                 ready(app)
                 val dialog = aboutFromToolbar(app)
                 val download = dialog.requireViewById<TextView>(android.R.id.button1)
@@ -337,7 +337,7 @@ class CastflowScreenshotsTest {
                 } catch (_: InterruptedException) {
                     interrupted.countDown()
                 }
-                ReleaseConnection(it, releaseList(releaseJson("1.2.1")))
+                ReleaseConnection(it, releaseList(releaseJson("1.2.2")))
             }
             ready(app)
             val dialog = aboutFromToolbar(app)
