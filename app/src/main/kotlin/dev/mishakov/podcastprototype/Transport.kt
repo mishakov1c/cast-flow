@@ -134,8 +134,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                     return FeedRead(null, validator)
                 if (!retry) throw response(status, false)
                 cancellation?.finished(conn)
-                conn.disconnect()
-                release?.invoke(); release = null
+                try { conn.disconnect() } finally { release?.invoke(); release = null }
                 return readFeed(value, null, active, networkAllowed, limits, cancellation, false)
             }
             if (status != 200) throw response(status, false)
@@ -168,8 +167,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
             return FeedRead(show, next.takeIf { it.usable && "no-store" !in cacheControl && conn.getHeaderField("Vary")?.trim() != "*" })
         } finally {
             cancellation?.finished(conn)
-            conn.disconnect()
-            release?.invoke()
+            try { conn.disconnect() } finally { release?.invoke() }
         }
     }
 
@@ -223,7 +221,10 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                 next = Link.redirected(next, conn.getHeaderField("Location"))
                 if (artwork) next = Link.artwork(next)
             } finally {
-                if (!keep) { cancellation?.finished(conn); conn.disconnect(); release?.invoke() }
+                if (!keep) {
+                    cancellation?.finished(conn)
+                    try { conn.disconnect() } finally { release?.invoke() }
+                }
             }
         }
         throw Problem("Слишком много перенаправлений. Проверьте ссылку.")

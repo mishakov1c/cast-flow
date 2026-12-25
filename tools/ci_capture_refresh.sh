@@ -15,6 +15,9 @@ adb shell cmd uimode night yes
 trap 'adb shell wm size reset; adb shell wm density reset; adb shell cmd uimode night auto' EXIT
 adb shell am instrument -w -e class 'dev.mishakov.podcastprototype.ManualRefreshDeviceTest#actualFeedRefreshParallelConditionalCancelAndRetry' "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$dest/diagnostics.txt"
 grep -F 'OK (1 test)' "$dest/diagnostics.txt"
-adb pull "/sdcard/Android/data/$pkg/files/ac020-refresh/." "$dest/"
-for shot in progress-dark partial-dark unchanged-dark canceled-dark; do test -s "$dest/$shot.png"; done
+for shot in progress-dark partial-dark unchanged-dark canceled-dark; do
+    adb pull "/sdcard/Android/data/$pkg/files/ac020-refresh/$shot.png" "$dest/$shot.png"
+    test -s "$dest/$shot.png"
+done
+adb pull "/sdcard/Android/data/$pkg/files/ac020-refresh/metrics.csv" "$dest/metrics.csv"
 test -s "$dest/metrics.csv"
