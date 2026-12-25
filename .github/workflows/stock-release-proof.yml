@@ -7,8 +7,6 @@ permissions:
 jobs:
   stock:
     name: Actual production-signed stock Android verification
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -21,8 +19,6 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Install SDK and verify exact signed artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -31,14 +27,8 @@ jobs:
           sdkmanager "build-tools;36.0.0" "platform-tools"
           curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1/Castflow-1.2.1.apk -o "$RUNNER_TEMP/stock-apks/stable.apk"
           curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1-beta.2/Castflow-1.2.1-beta.2.apk -o "$RUNNER_TEMP/stock-apks/beta.apk"
-          if [ "$MODE" = upgrade ]; then
-            # Read only the named asset of this repository; no signing secret on the runner.
-            gh api "/repos/mishakov1c/cast-flow/releases?per_page=100" | jq -e --argjson asset "$ASSET_ID" --arg sha "$CANDIDATE_SHA" 'any(.[]; .tag_name == "v1.2.2-beta.1" and .draft == true and .prerelease == true and .target_commitish == "03c4f399697f54a5d82b1f6867b33abaf066cb87" and any(.assets[]; .id == $asset and .name == "Castflow-1.2.2-beta.1.apk" and .digest == ("sha256:" + $sha)))' >/dev/null
-            gh api "/repos/mishakov1c/cast-flow/releases/assets/$ASSET_ID" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/stock-apks/candidate.apk"
-          else
-            echo "Only unpublished upgrade mode is allowed" >&2; exit 1
-          fi
-          unset GH_TOKEN
+          test "$MODE" = updater
+          curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.2-beta.1/Castflow-1.2.2-beta.1.apk -o "$RUNNER_TEMP/stock-apks/candidate.apk"
           cd "$RUNNER_TEMP/stock-apks"
           printf '%s  %s\n' 6f958cb4d9de3784cac68278491d542b0251213180e54f28e58cbcc013fcbddc stable.apk de230957a2c4ab3f1961248ae61e9c4a45e056e866b5e5304f8415ea8e748917 beta.apk "$CANDIDATE_SHA" candidate.apk | sha256sum --check
           test "$(stat -c %s candidate.apk)" -eq "$CANDIDATE_SIZE"

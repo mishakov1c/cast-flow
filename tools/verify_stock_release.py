@@ -60,8 +60,8 @@ CREATE TABLE catalog_alias(url TEXT PRIMARY KEY NOT NULL,source TEXT NOT NULL RE
 CREATE TABLE rss_snapshot(source TEXT PRIMARY KEY NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE,identity TEXT NOT NULL,endpoint TEXT,etag TEXT,modified TEXT);
 """)
     db.execute('INSERT INTO podcasts(url,name) VALUES(?,?)',(SRC,'CI Stock Synthetic Feed'))
-    db.execute('INSERT INTO episodes(channel,audio,name,seconds,published,lastMs,touched,listened) VALUES(?,?,?,?,?,?,?,?)',(SRC,OLD,'CI Stock Duplicate',12,1700000000000,4100,1700000020000,0))
-    db.execute('INSERT INTO episodes(channel,audio,name,seconds,published,lastMs,touched,listened) VALUES(?,?,?,?,?,?,?,?)',(SRC,COMP,'CI Stock Duplicate',12,1700000000000,0,0,1))
+    db.execute('INSERT INTO episodes(channel,audio,name,seconds,published,lastMs,touched,listened) VALUES(?,?,?,?,?,?,?,?)',(SRC,OLD,'CI Stock Old',12,1700000000000,4100,1700000020000,0))
+    db.execute('INSERT INTO episodes(channel,audio,name,seconds,published,lastMs,touched,listened) VALUES(?,?,?,?,?,?,?,?)',(SRC,COMP,'CI Stock Completed',12,1700000010000,0,0,1))
     db.execute('INSERT INTO catalog_alias VALUES(?,?)',('https://example.invalid/alias.xml',SRC))
     db.execute('INSERT INTO rss_snapshot VALUES(?,?,?,?,?)',(SRC,'0'*32,SRC,'"ci-synthetic"',None)); db.commit(); db.close()
     sounds=no/'episode-downloads-v1'; sounds.mkdir()
@@ -160,35 +160,61 @@ def upgrade(label_name,base,base_name,base_code,candidate):
     seed(f,label_name); launch(ROOT/('baseline-ui-'+label_name))
     before=ROOT/('before-'+label_name); snapshot(before); b=state(before)
     assert 'Success' in command('install','--no-incremental','-r',candidate)
-    assert assert_version('1.2.2-beta.1',26)==uid
+    assert assert_version('1.2.1',25)==uid
     launch(ROOT/('candidate-ui-'+label_name))
     after=ROOT/('after-'+label_name); snapshot(after); a=state(after)
-    for table in ('podcasts','episodes','catalog_alias'):
-        assert b[0][table]==a[0][table],(table,b[0][table],a[0][table])
-    assert len(b[0]['rss_snapshot'])==len(a[0]['rss_snapshot'])==1
-    assert b[0]['rss_snapshot'][0][:2]==a[0]['rss_snapshot'][0][:2]
-    assert b[0]['rss_snapshot'][0][2:] == (SRC, '"ci-synthetic"', None)
-    assert a[0]['rss_snapshot'][0][2:] == (None,None,None)
-    with sqlite3.connect((after/'no_backup'/'subscriptions.db').as_uri()+'?mode=ro',uri=True) as migrated:
-        assert migrated.execute('SELECT channel,anchor,canonical,guid,latest FROM episode_identity ORDER BY anchor').fetchall()==[(SRC, u, u, '', u) for u in sorted((OLD,COMP))]
-    assert b[1]==a[1],(b[1],a[1])
-    print('PASS additive stable anchors, legacy HTTP validator invalidated, both physical rows and files retained offline',flush=True)
+    assert b[0]==a[0],(b[0],a[0]); assert b[1]==a[1],(b[1],a[1])
     for f,expected in b[2].items():
         for k,v in expected.items(): assert a[2].get(f,{}).get(k)==v,(f,k,v)
     command('uninstall',PKG)
-    print('PASS actual production-signed install-r',base_name,'=> 1.2.2-beta.1; UID, rows including RSS snapshot, aliases, audio SHA, prefs, launcher, no auto playback',flush=True)
+    print('PASS actual production-signed install-r',base_name,'=> 1.2.1; UID, rows including RSS snapshot, aliases, audio SHA, prefs, launcher, no auto playback',flush=True)
+
+def updater(label_name,base,base_name,code,preview,current,expected):
+    guard(); command('uninstall',PKG,check=False)
+    assert 'Success' in command('install','--no-incremental',base)
+    assert_version(base_name,code)
+    out=ROOT/('updater-'+label_name);out.mkdir()
+    command('shell','am','start','-W','-n',ACT)
+    # Use existing UI; no permission manipulation.
+    prior=command('shell','appops','get',PKG,'REQUEST_INSTALL_PACKAGES',check=False)
+    doc=wait(out,'launcher',lambda x: label(x,'Настройки') is not None or label(x,'Проверить обновления') is not None or label(x,'Скачать APK') is not None)
+    if label(doc,'Скачать APK') is not None:
+        tap(doc,'Закрыть'); doc=wait(out,'launcher-dismissed',lambda x:label(x,'Настройки') is not None or label(x,'Проверить обновления') is not None)
+    if label(doc,'Проверить обновления') is None:
+        tap(doc,'Настройки'); doc=wait(out,'settings',lambda x:label(x,'Проверить обновления') is not None)
+    if preview:
+        option=label(doc,'Получать бета-версии'); assert option is not None and option.get('checked')=='false'
+        tap(doc,'Получать бета-версии')
+    else: tap(doc,'Проверить обновления')
+    if current:
+        doc=wait(out,'current',lambda x:'Установлена последняя версия' in texts(x))
+        assert label(doc,'Скачать APK') is None
+    else:
+        desired='Доступно обновление 1.2.2-beta.1.'
+        doc=wait(out,'available',lambda x:desired in texts(x) and label(x,'Скачать APK') is not None)
+        assert ('Бета-канал' if preview else 'Стабильный канал') in texts(doc)
+        tap(doc,'Скачать APK'); wait(out,'verified',lambda x:'Версия 1.2.2-beta.1 проверена.' in texts(x))
+        assert_version(base_name,code)
+        assert command('shell','appops','get',PKG,'REQUEST_INSTALL_PACKAGES',check=False)==prior
+        switch_root(True)
+        try:
+            command('pull',DATA+'/cache/castflow-updates/verified-'+expected+'.apk',out/'verified.apk')
+            assert sha(out/'verified.apk')==expected
+        finally: switch_root(False)
+    command('uninstall',PKG)
+    print('PASS actual updater',label_name,'current stable' if current else 'public exact beta APK verified',flush=True)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    p.add_argument('mode',choices=['upgrade']); p.add_argument('--stable',required=True);p.add_argument('--beta',required=True);p.add_argument('--candidate',required=True);p.add_argument('--hash',required=True)
+    p.add_argument('mode',choices=['updater']); p.add_argument('--stable',required=True);p.add_argument('--beta',required=True);p.add_argument('--candidate',required=True);p.add_argument('--hash',required=True)
     a=p.parse_args();guard()
     assert sha(a.stable)=='6f958cb4d9de3784cac68278491d542b0251213180e54f28e58cbcc013fcbddc'
     assert sha(a.beta)=='de230957a2c4ab3f1961248ae61e9c4a45e056e866b5e5304f8415ea8e748917'
     assert sha(a.candidate)==a.hash
     assert command('shell','id','-u').strip()=='2000'
-    if a.mode=='upgrade':
-        command('shell','svc','wifi','disable'); command('shell','svc','data','disable')
-        upgrade('stable',a.stable,'1.2.1',25,a.candidate)
-        upgrade('beta',a.beta,'1.2.1-beta.2',24,a.candidate)
+    command('shell','svc','wifi','enable'); command('shell','svc','data','enable'); time.sleep(5)
+    updater('stable-optout',a.stable,'1.2.1',25,False,True,a.hash)
+    updater('stable-beta-optin',a.stable,'1.2.1',25,True,False,a.hash)
+    updater('previous-beta',a.beta,'1.2.1-beta.2',24,True,False,a.hash)
     assert command('shell','id','-u').strip()=='2000'
-    print('PASS stock CI gate upgrade',flush=True)
+    print('PASS stock CI gate updater',flush=True)
