@@ -134,7 +134,7 @@ def wait(out,stage,predicate,seconds=150):
     while time.monotonic()<end:
         try:
             doc=ui(out,stage)
-            if any(label(doc,x) is not None for x in ("Pixel Launcher isn't responding","Messages isn't responding")):
+            if any(label(doc,x) is not None for x in ("Pixel Launcher isn't responding","Quickstep isn't responding","Launcher3 isn't responding","Messages isn't responding")):
                 tap(doc,'Close app'); command('shell','am','start','-W','-n',ACT); continue
             if label(doc,"System UI isn't responding") is not None:
                 tap(doc,'Wait'); time.sleep(4); continue
@@ -223,4 +223,5 @@ if __name__=='__main__':
         updater('stable-current',a.candidate,'1.2.1',25,False,True,a.hash)
     assert command('shell','id','-u').strip()=='2000'
     print('PASS stock CI gate',a.mode,flush=True)
+
 
