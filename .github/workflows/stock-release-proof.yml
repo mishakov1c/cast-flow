@@ -7,8 +7,6 @@ permissions:
 jobs:
   stock:
     name: Actual production-signed stock Android verification
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
