@@ -613,7 +613,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
     }
 
-    fun refreshProgress(progress: RefreshProgress) {
+    internal fun refreshProgress(progress: RefreshProgress) {
         message?.apply {
             setTextColor(d.muted)
             text = "Обновление: " + progress.done + " из " + progress.total
@@ -621,7 +621,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
     }
 
-    fun refreshResult(progress: RefreshProgress) {
+    internal fun refreshResult(progress: RefreshProgress) {
         message?.apply {
             setTextColor(if (progress.failed > 0) d.error else d.muted)
             text = "Обновлено: " + progress.updated + " · Без изменений: " + progress.unchanged + " · Ошибки: " + progress.failed

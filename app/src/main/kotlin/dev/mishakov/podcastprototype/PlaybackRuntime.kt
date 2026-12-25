@@ -30,6 +30,7 @@ internal class PlaybackRuntime private constructor(private val context: Context)
     val store = Library(context)
     val disk = Executors.newSingleThreadExecutor()
     val refreshWorkers = Executors.newFixedThreadPool(4)
+    val refreshDisconnects = Executors.newFixedThreadPool(4)
     val refreshLimits = RefreshLimits()
     // Main thread invalidates old HTTP work before entering the library.
     @Volatile var feedGeneration = 0L

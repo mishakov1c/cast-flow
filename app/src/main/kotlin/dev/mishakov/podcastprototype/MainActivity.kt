@@ -32,6 +32,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private val ui = Handler(Looper.getMainLooper())
     private val operation = AtomicInteger()
     private var feedRequest: Future<*>? = null
+    private var manualCancellation: RefreshCancellation? = null
     internal var manualProgress: RefreshProgress? = null
         private set
     private val store get() = audio.store
@@ -403,6 +404,8 @@ open class MainActivity : Activity(), Playback.Listener {
         audio.feedGeneration++
         val playing = player.episode
         val active = { operation.get() == id }
+        val cancellation = RefreshCancellation(audio.refreshDisconnects)
+        manualCancellation = cancellation
         fetching = true
         manualProgress = RefreshProgress(feeds.size)
         screen.busy(true)
@@ -417,14 +420,14 @@ open class MainActivity : Activity(), Playback.Listener {
                 val result = ManualRefresh(audio.refreshWorkers).run(feeds, active, { source ->
                     val before = snapshots[source]
                     if (before == null || !active()) RefreshOutcome.FAILED else {
-                        val read = transport.refreshFeed(source, before.validator, active, limits = audio.refreshLimits)
+                        val read = transport.refreshFeed(source, before.validator, active, limits = audio.refreshLimits, cancellation = cancellation)
                         fun commit(value: FeedRead): RefreshOutcome? = disk.submit<RefreshOutcome?> {
                             if (!active()) return@submit RefreshOutcome.FAILED
                             store.commitRefresh(source, before, value) { downloads.retain(it) || it.same(playing) || it.same(player.episode) }
                                 .also { if (it == RefreshOutcome.UPDATED) audio.feedRevision++ }
                         }.get()
                         commit(read) ?: if (active()) commit(transport.refreshFeed(source, null, active,
-                            limits = audio.refreshLimits)) ?: RefreshOutcome.FAILED else RefreshOutcome.FAILED
+                            limits = audio.refreshLimits, cancellation = cancellation)) ?: RefreshOutcome.FAILED else RefreshOutcome.FAILED
                     }
                 }) { progress ->
                     val updated = if (progress.updated > lastRendered && (progress.done == progress.total ||
@@ -446,6 +449,7 @@ open class MainActivity : Activity(), Playback.Listener {
                     if (active()) {
                         fetching = false
                         manualProgress = null
+                        manualCancellation = null
                         replaceLibrary(updated)
                         screen.refreshEpisodes()
                         screen.busy(false)
@@ -528,6 +532,8 @@ open class MainActivity : Activity(), Playback.Listener {
             saving = false
             fetching = false
             manualProgress = null
+            manualCancellation?.cancel()
+            manualCancellation = null
             screen.busy(false)
             screen.warning(message)
         }
@@ -537,6 +543,8 @@ open class MainActivity : Activity(), Playback.Listener {
         val wasManual = manualProgress != null
         val id = operation.incrementAndGet()
         feedRequest?.cancel(true)
+        manualCancellation?.cancel()
+        manualCancellation = null
         fetching = false
         manualProgress = null
         if (wasManual && !disposed) {

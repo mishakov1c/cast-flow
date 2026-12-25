@@ -102,12 +102,13 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
         requireNotNull(refreshFeed(value, null, active, networkAllowed).show)
 
     internal fun refreshFeed(value: String, validator: FeedValidator?, active: () -> Boolean,
-                             networkAllowed: () -> Boolean = { true }, limits: RefreshLimits? = null): FeedRead {
-        return readFeed(value, validator, active, networkAllowed, limits, true)
+                             networkAllowed: () -> Boolean = { true }, limits: RefreshLimits? = null,
+                             cancellation: RefreshCancellation? = null): FeedRead {
+        return readFeed(value, validator, active, networkAllowed, limits, cancellation, true)
     }
 
     private fun readFeed(value: String, validator: FeedValidator?, active: () -> Boolean,
-                         networkAllowed: () -> Boolean, limits: RefreshLimits?, retry: Boolean): FeedRead {
+                         networkAllowed: () -> Boolean, limits: RefreshLimits?, cancellation: RefreshCancellation?, retry: Boolean): FeedRead {
         val source = Link.https(value)
         val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(35)
         var permanentAlias: String? = null
@@ -123,7 +124,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                     true
                 } ?: false
             }, acquire = { target -> limits?.acquire(target)?.also { release = it } },
-            release = { release?.invoke(); release = null })
+            release = { release?.invoke(); release = null }, cancellation = cancellation)
         try {
             val status = conn.responseCode
             if (!active() || !networkAllowed()) throw InterruptedIOException()
@@ -132,9 +133,10 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                     (conn.getHeaderField("ETag") == null || validator.etag == null || conn.getHeaderField("ETag") == validator.etag))
                     return FeedRead(null, validator)
                 if (!retry) throw response(status, false)
+                cancellation?.finished(conn)
                 conn.disconnect()
                 release?.invoke(); release = null
-                return readFeed(value, null, active, networkAllowed, limits, false)
+                return readFeed(value, null, active, networkAllowed, limits, cancellation, false)
             }
             if (status != 200) throw response(status, false)
             if (conn.contentLengthLong > Rss.MAX_BYTES) throw Problem(Problem.LIMIT)
@@ -165,6 +167,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
             val cacheControl = conn.getHeaderField("Cache-Control").orEmpty().split(',').map { it.trim().lowercase(Locale.ROOT) }
             return FeedRead(show, next.takeIf { it.usable && "no-store" !in cacheControl && conn.getHeaderField("Vary")?.trim() != "*" })
         } finally {
+            cancellation?.finished(conn)
             conn.disconnect()
             release?.invoke()
         }
@@ -175,7 +178,8 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
         download: Boolean = false, canceled: () -> Boolean = { false }, artwork: Boolean = false,
         finalPermanentAlias: ((String?) -> Unit)? = null,
         feedHeaders: ((String, HttpURLConnection) -> Unit)? = null,
-        acquire: ((String) -> (() -> Unit)?)? = null, release: (() -> Unit)? = null
+        acquire: ((String) -> (() -> Unit)?)? = null, release: (() -> Unit)? = null,
+        cancellation: RefreshCancellation? = null
     ): HttpURLConnection {
         var next = if (artwork) Link.artwork(value) else Link.https(value)
         var permanent = true
@@ -191,6 +195,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                 catch (e: Exception) { release?.invoke(); throw e }
             var keep = false
             try {
+                cancellation?.register(conn)
                 conn.instanceFollowRedirects = false
                 conn.useCaches = false
                 conn.connectTimeout = if (artwork) 4_000 else 10_000
@@ -218,7 +223,7 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                 next = Link.redirected(next, conn.getHeaderField("Location"))
                 if (artwork) next = Link.artwork(next)
             } finally {
-                if (!keep) { conn.disconnect(); release?.invoke() }
+                if (!keep) { cancellation?.finished(conn); conn.disconnect(); release?.invoke() }
             }
         }
         throw Problem("Слишком много перенаправлений. Проверьте ссылку.")

@@ -2,6 +2,8 @@
 package dev.mishakov.podcastprototype
 
 import java.net.URI
+import java.net.HttpURLConnection
+import java.io.InterruptedIOException
 import java.util.Locale
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.ExecutorService
@@ -36,6 +38,33 @@ internal class RefreshLimits {
     }
     companion object {
         fun host(source: String) = URI.create(source).host.orEmpty().lowercase(Locale.ROOT)
+    }
+}
+
+/** Cancel sockets off the UI thread. Permits remain held until the worker exits. */
+internal class RefreshCancellation(private val disconnects: ExecutorService) {
+    private val connections = mutableSetOf<HttpURLConnection>()
+    @Volatile private var canceled = false
+
+    fun register(connection: HttpURLConnection) {
+        synchronized(connections) {
+            if (canceled) throw InterruptedIOException()
+            connections.add(connection)
+        }
+    }
+
+    fun finished(connection: HttpURLConnection) {
+        synchronized(connections) { connections.remove(connection) }
+    }
+
+    fun cancel() {
+        val open = synchronized(connections) {
+            canceled = true
+            connections.toList()
+        }
+        open.forEach { connection ->
+            disconnects.execute { try { connection.disconnect() } catch (_: Exception) {} }
+        }
     }
 }
 

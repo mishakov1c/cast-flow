@@ -49,12 +49,11 @@ internal class ManualRefreshHarness {
         val i = sources.indexOf(url.toString())
         check(i >= 0) { "Unexpected fixture address" }
         object : HttpURLConnection(url) {
-            private var entered = false
+            private val entered = java.util.concurrent.atomic.AtomicBoolean()
             private var status = 0
             private val content = xml(i)
             override fun getResponseCode(): Int {
-                if (!entered) {
-                    entered = true
+                if (entered.compareAndSet(false, true)) {
                     calls.incrementAndGet()
                     peak.accumulateAndGet(simultaneous.incrementAndGet(), { a, b -> maxOf(a,b) })
                     peakHost.accumulateAndGet(hosts.computeIfAbsent(url.host) { AtomicInteger() }.incrementAndGet(), { a, b -> maxOf(a,b) })
@@ -81,8 +80,7 @@ internal class ManualRefreshHarness {
             override fun connect() = Unit
             override fun usingProxy() = false
             override fun disconnect() {
-                if (entered) {
-                    entered = false
+                if (entered.compareAndSet(true, false)) {
                     simultaneous.decrementAndGet()
                     hosts.getValue(url.host).decrementAndGet()
                 }
@@ -121,7 +119,8 @@ internal class ManualRefreshHarness {
         calls.set(0); bytes.set(0); peak.set(0); peakHost.set(0); notModified.set(0)
     }
     fun run(candidate: Boolean) {
-        val runtime = PlaybackRuntime.get(context)
+        lateinit var runtime: PlaybackRuntime
+        probe.runOnMainSync { runtime = PlaybackRuntime.get(context) }
         assertTrue(runtime.store.opmlSubscriptions().isEmpty())
         runtime.disk.submit {
             for (i in sources.indices) runtime.store.save(Podcast(sources[i], titles[i], listOf(episode(i))), false)
@@ -147,7 +146,7 @@ internal class ManualRefreshHarness {
                     scenario.onActivity { click(it, "Обновить все подписки") }
                     if (candidate && run == 0) {
                         waitFor(scenario, "fast feed did not arrive before slow feed") {
-                            it.fetching && it.library.shows.getValue(sources[0]).episodes.size == 2 &&
+                            it.fetching && it.library.shows.getValue(sources[4]).episodes.size == 2 &&
                                 it.library.shows.getValue(sources[6]).episodes.size == 1 && has(it, "Обновление:")
                         }
                         shot("progress-dark")
