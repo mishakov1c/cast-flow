@@ -6,6 +6,8 @@ import android.graphics.Rect
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
+import android.view.MotionEvent
+import android.widget.TextView
 import android.view.ViewGroup
 import android.widget.ScrollView
 import androidx.test.core.app.ActivityScenario
@@ -34,7 +36,10 @@ class EpisodeDownloadDeviceTest {
     }
     private fun nodes(app: MainActivity) = visible(app.window.decorView)
     private fun click(app: MainActivity, description: String) {
-        assertTrue(nodes(app).first { it.contentDescription == description }.performClick())
+        val views = nodes(app).toList()
+        val node = views.firstOrNull { it.contentDescription == description }
+            ?: error("Missing action $description; visible descriptions=" + views.mapNotNull { it.contentDescription })
+        assertTrue(node.performClick())
     }
     private fun action(app: MainActivity) = nodes(app).filterIsInstance<EpisodeDownloadAction>().single()
     private fun waitFor(scenario: ActivityScenario<MainActivity>, message: String, condition: (MainActivity) -> Boolean) {
@@ -164,10 +169,21 @@ class EpisodeDownloadDeviceTest {
                 shot("queued")
                 scenario.onActivity { assertTrue(action(it).performClick()) }
                 waitFor(scenario, "Queue was not canceled") { downloads.view(selected).mode == TransferMode.NONE }
-                // Real tap on the page invokes the existing foreground download service.
-                scenario.onActivity { assertTrue(action(it).performClick()) }
+                // Actual edge tap outside the visible 32dp circle and inside its 48dp zone.
+                val hit = Rect()
+                scenario.onActivity { app ->
+                    assertTrue(action(app).getGlobalVisibleRect(hit))
+                    assertEquals(Design(app).dp(48), hit.width())
+                    assertEquals(Design(app).dp(48), hit.height())
+                }
+                val down = SystemClock.uptimeMillis()
+                for (kind in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), kind,
+                        hit.left + 3f, hit.exactCenterY(), 0)
+                    try { probe.sendPointerSync(event) } finally { event.recycle() }
+                }
                 waitFor(scenario, "Known-size progress did not arrive") {
-                    action(it).contentDescription.contains("%") && downloads.view(selected).bytes >= 65536
+                    action(it).contentDescription.contains("40%") && downloads.view(selected).bytes >= 131072
                 }
                 scenario.onActivity { assertSame(original, action(it)); assertTrue(it.player.playing) }
                 shot("progress")
@@ -215,7 +231,14 @@ class EpisodeDownloadDeviceTest {
                 }
                 // Explicit podcast entry as well as the feed and Downloads routes.
                 scenario.onActivity { app ->
-                    click(app, show)
+                    val subscriptionTitle = nodes(app).filterIsInstance<TextView>().firstOrNull {
+                        it.text.toString() == show
+                    } ?: error("Subscription row not found; visible text=" +
+                        nodes(app).filterIsInstance<TextView>().map { it.text.toString() }.toList())
+                    val subscriptionRow = generateSequence<View>(subscriptionTitle) { it.parent as? View }
+                        .first { it.isClickable }
+                    assertTrue(subscriptionRow.performClick())
+                    assertEquals(source, app.channel)
                     val item = nodes(app).first { it.contentDescription == "Действия выпуска: " + selected.title }
                     assertTrue((item.parent as View).performClick())
                     assertEquals("Скачано", action(app).contentDescription)

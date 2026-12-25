@@ -118,7 +118,7 @@ internal class EpisodeDownloadAction(
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
-            val radius = minOf(cx, cy) - d.dp(2)
+            val radius = minOf(cx, cy) - d.dp(1)
             pen.style = Paint.Style.STROKE
             pen.strokeWidth = d.dp(2).toFloat()
             pen.color = d.outline
