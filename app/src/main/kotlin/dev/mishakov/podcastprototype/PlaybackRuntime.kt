@@ -108,6 +108,16 @@ internal class PlaybackRuntime private constructor(private val context: Context)
     fun readyDownloads(items: List<Podcast.Episode>): List<Podcast.Episode> =
         items.filter { downloads.offline(it) != null }
 
+    /** Read current RSS metadata without any disk/network operation on the playback thread. */
+    internal fun systemArtworkSources(episode: Podcast.Episode): Pair<String, String> {
+        val current = library.canonical(episode) ?: episode
+        return current.artwork to library.shows[episode.source]?.artwork.orEmpty()
+    }
+
+    /** Downloaded/offline-only listening must not start a cover network request. */
+    internal fun systemArtworkMayFetch(episode: Podcast.Episode): Boolean =
+        !localOnly && downloads.offline(episode) == null
+
     fun setOrigin(downloaded: Boolean) {
         rememberOrigin(player.episode, downloaded)
         localOnly = downloaded

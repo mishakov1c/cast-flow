@@ -27,11 +27,25 @@ internal class ArtworkPermit {
 
 /** Bounded, install-local thumbnails. The activity opts in only for artwork it displays. */
 internal class ArtworkLoader(context: Context, private val transport: Transport) {
-    private data class Request(val sources: List<String>, val download: Boolean)
+    private data class Request(val sources: List<String>, val download: Boolean, val media: Boolean = false)
 
-    private class Target(view: Design.Artwork, val permit: ArtworkPermit?) {
+    private interface Target {
+        fun active(): Boolean
+        fun same(other: Target): Boolean
+        fun display(bitmap: Bitmap)
+    }
+
+    private class ViewTarget(view: Design.Artwork, val permit: ArtworkPermit?) : Target {
         val view = WeakReference(view)
-        fun active() = view.get() != null && permit?.visible != false
+        override fun active() = view.get() != null && permit?.visible != false
+        override fun same(other: Target) = other is ViewTarget && view.get() === other.view.get()
+        override fun display(bitmap: Bitmap) { view.get()?.display(bitmap) }
+    }
+
+    private class MediaTarget(private val permit: ArtworkPermit, private val receive: (Bitmap) -> Unit) : Target {
+        override fun active() = permit.visible
+        override fun same(other: Target) = other is MediaTarget && permit === other.permit
+        override fun display(bitmap: Bitmap) { if (active()) receive(bitmap) }
     }
 
     private class Pending {
@@ -41,7 +55,7 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         /** null means the worker is already closing; a new one may replace it. */
         @Synchronized fun add(target: Target): Boolean? {
             if (finished) return null
-            targets.removeAll { !it.active() || it.view.get() === target.view.get() }
+            targets.removeAll { !it.active() || it.same(target) }
             if (targets.size >= 16) return false
             targets.add(target)
             return true
@@ -56,7 +70,7 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         }
 
         @Synchronized fun finish() { finished = true }
-        @Synchronized fun views() = targets.filter(Target::active).mapNotNull { it.view.get() }
+        @Synchronized fun activeTargets() = targets.filter(Target::active)
     }
 
     private val folder = File(context.cacheDir, "podcast-art-v1")
@@ -82,8 +96,22 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
             return true
         }
         if (sources.size > 1) memory.get(sources[1])?.let(view::display)
-        val request = Request(sources, download && visible)
-        val target = Target(view, permit)
+        return enqueue(Request(sources, download && visible), ViewTarget(view, permit))
+    }
+
+    /** Same bounded cache and asynchronous fallback policy as UI thumbnails.
+     * The callback receives a small binder-safe bitmap on the main thread. */
+    fun loadForMedia(episode: String, show: String, download: Boolean,
+                     permit: ArtworkPermit, receive: (Bitmap) -> Unit): Boolean {
+        if (closed || !permit.visible) return true
+        val sources = listOf(episode, show).map(Link::artworkOrEmpty).filter(String::isNotEmpty).distinct()
+        if (sources.isEmpty()) return true
+        // Even an in-memory image is scaled on the worker, never on the player thread.
+        return enqueue(Request(sources, download && visible, media = true), MediaTarget(permit, receive))
+    }
+
+    private fun enqueue(request: Request, target: Target): Boolean {
+        val sources = request.sources
         reading[request]?.add(target)?.let { return it }
         val pending = Pending()
         pending.add(target)
@@ -99,12 +127,12 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
                     }
                     // A cached show cover is useful immediately while attempting
                     // the preferred episode cover. A miss never hides the placeholder.
-                    known?.let { dispatch(pending, it) }
+                    known?.let { dispatch(pending, it, request.media) }
                     if (request.download && visible && !closed && pending.active()) {
                         val count = if (stored >= 0) stored else sources.size
                         sources.take(count).firstNotNullOfOrNull {
-                            if (pending.active()) fetch(it) else null
-                        }?.let { dispatch(pending, it) }
+                            if (pending.active()) fetch(it, pending::active) else null
+                        }?.let { dispatch(pending, it, request.media) }
                     }
                 } finally {
                     pending.finish()
@@ -125,9 +153,10 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         work.shutdownNow()
     }
 
-    private fun dispatch(pending: Pending, bitmap: Bitmap) {
+    private fun dispatch(pending: Pending, bitmap: Bitmap, media: Boolean) {
+        val result = if (media) mediaBitmap(bitmap) ?: return else bitmap
         main.post {
-            if (!closed) pending.views().forEach { it.display(bitmap) }
+            if (!closed) pending.activeTargets().forEach { it.display(result) }
         }
     }
 
@@ -149,27 +178,50 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         }
     }
 
-    private fun fetch(source: String): Bitmap? {
-        if (closed || !visible || Thread.currentThread().isInterrupted) return null
+    private fun fetch(source: String, active: () -> Boolean): Bitmap? {
+        if (closed || !visible || Thread.currentThread().isInterrupted || !active()) return null
         memory.get(source)?.let { return it }
-        val now = SystemClock.elapsedRealtime()
-        if ((failed.get(source) ?: 0L) > now) return null
-        val image = try {
-            decode(transport.artwork(source))
-        } catch (_: IOException) {
-            null
-        } catch (_: RuntimeException) {
-            null
+        val key = folder.absolutePath + "|" + source
+        val gate = synchronized(fetchGates) {
+            fetchGates.getOrPut(key) { FetchGate() }.also { it.users++ }
         }
-        if (image == null) {
-            failed.put(source, now + TimeUnit.MINUTES.toMillis(5))
-            return null
+        try {
+            // Only artwork workers for the same cache entry wait here. Never hold
+            // a global/disk lock over HTTP, or perform any of this on the player thread.
+            return synchronized(gate) {
+                if (closed || !visible || Thread.currentThread().isInterrupted || !active()) return@synchronized null
+                memory.get(source)?.let { return@synchronized it }
+                gate.image?.let { memory.put(source, it); return@synchronized it }
+                cached(source)?.let { return@synchronized it }
+                val now = SystemClock.elapsedRealtime()
+                if (gate.failed || (failed.get(source) ?: 0L) > now) return@synchronized null
+                val image = try {
+                    decode(transport.artwork(source))
+                } catch (_: IOException) {
+                    null
+                } catch (_: RuntimeException) {
+                    null
+                }
+                if (image == null) {
+                    // A canceled or closed worker cannot poison another current request.
+                    if (!closed && !Thread.currentThread().isInterrupted && active()) {
+                        gate.failed = true
+                        failed.put(source, now + TimeUnit.MINUTES.toMillis(5))
+                    }
+                    return@synchronized null
+                }
+                gate.image = image
+                if (!closed && !Thread.currentThread().isInterrupted) {
+                    memory.put(source, image)
+                    write(source, image)
+                }
+                image
+            }
+        } finally {
+            synchronized(fetchGates) {
+                if (--gate.users == 0) fetchGates.remove(key)
+            }
         }
-        if (!closed && !Thread.currentThread().isInterrupted) {
-            memory.put(source, image)
-            write(source, image)
-        }
-        return image
     }
 
     private fun fileFor(source: String): File {
@@ -210,7 +262,15 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         }
     }
 
+    private class FetchGate {
+        var users = 0
+        var image: Bitmap? = null
+        var failed = false
+    }
+
     internal companion object {
+        private val fetchGates = mutableMapOf<String, FetchGate>()
+        private const val MEDIA_EDGE = 256
         private const val MAX_DIMENSION = 4096
         private const val SAMPLE_EDGE = 768
         private const val MAX_CACHE_FILE = 3 * 1024 * 1024
@@ -218,6 +278,14 @@ internal class ArtworkLoader(context: Context, private val transport: Transport)
         private val allowed = setOf("image/jpeg", "image/png", "image/webp")
         private val diskLock = Any()
         private val cachedFile = Regex("[0-9a-f]{64}\\.png")
+
+        internal fun mediaBitmap(image: Bitmap): Bitmap? = try {
+            val edge = maxOf(image.width, image.height)
+            val scaled = if (edge <= MEDIA_EDGE) image else Bitmap.createScaledBitmap(image,
+                maxOf(1, image.width * MEDIA_EDGE / edge), maxOf(1, image.height * MEDIA_EDGE / edge), true)
+            if (scaled.config == Bitmap.Config.ARGB_8888) scaled
+            else scaled.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: RuntimeException) { null }
 
         fun decode(bytes: ByteArray): Bitmap? {
             if (bytes.isEmpty() || bytes.size > MAX_ARTWORK_BYTES) return null

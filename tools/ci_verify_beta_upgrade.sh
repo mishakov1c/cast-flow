@@ -33,6 +33,7 @@ previous21="$RUNNER_TEMP/accepted-beta/Castflow-1.2.1-beta.1.apk"
 previous22="$RUNNER_TEMP/accepted-beta/Castflow-1.2.1-beta.2.apk"
 previous23="$RUNNER_TEMP/accepted-beta/Castflow-1.2.1.apk"
 previous24="$RUNNER_TEMP/accepted-beta/Castflow-1.2.2-beta.1.apk"
+previous25="$RUNNER_TEMP/accepted-beta/Castflow-1.2.2.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -85,6 +86,7 @@ verify_historical "$previous21" '1.2.1-beta.1' 23 '55cb41813ff9cff1ba949f1ec01e1
 verify_historical "$previous22" '1.2.1-beta.2' 24 'de230957a2c4ab3f1961248ae61e9c4a45e056e866b5e5304f8415ea8e748917'
 verify_historical "$previous23" '1.2.1' 25 '6f958cb4d9de3784cac68278491d542b0251213180e54f28e58cbcc013fcbddc'
 verify_historical "$previous24" '1.2.2-beta.1' 26 'a2549caef17766b7cd574bd5d83076689bb78002ec14d1fbb903cc145e02cfe5'
+verify_historical "$previous25" '1.2.2' 27 '96e3bc31ffbcd4f680b3318b282bec59f2ffb7ed308b140405a468e46c74e02e'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -221,11 +223,12 @@ sign_fixture "$previous21" "$proof/prior21-fixture.apk"
 sign_fixture "$previous22" "$proof/prior22-fixture.apk"
 sign_fixture "$previous23" "$proof/prior23-fixture.apk"
 sign_fixture "$previous24" "$proof/prior24-fixture.apk"
+sign_fixture "$previous25" "$proof/prior25-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
 
 # Android must reject a wrong-signer update over each untouched production APK.
-for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11" "$previous12" "$previous13" "$previous14" "$previous15" "$previous16" "$previous17" "$previous18" "$previous19" "$previous20" "$previous21" "$previous22" "$previous23" "$previous24"; do
+for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11" "$previous12" "$previous13" "$previous14" "$previous15" "$previous16" "$previous17" "$previous18" "$previous19" "$previous20" "$previous21" "$previous22" "$previous23" "$previous24" "$previous25"; do
     adb install --no-incremental "$published"
     incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
@@ -239,10 +242,10 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Seed all twenty-four exact historical APKs in separate clean emulator profiles. The
+# Seed all twenty-five exact historical APKs in separate clean emulator profiles. The
 # shared test signature simulates the owner keeping the same production signer;
 # package names, APK payloads, version codes and the in-place update are real.
-for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
+for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25; do
     case "$number" in
         10) historical="0.3.0-beta.1" ;;
         11) historical="0.3.0-beta.2" ;;
@@ -259,6 +262,7 @@ for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
         22) historical="1.2.1-beta.2" ;;
         23) historical="1.2.1" ;;
         24) historical="1.2.2-beta.1" ;;
+        25) historical="1.2.2" ;;
         *) historical="0.2.0-beta.$number" ;;
     esac
     adb install --no-incremental "$proof/prior$number-fixture.apk"
@@ -290,8 +294,11 @@ for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
     if [[ "$number" = 24 ]]; then
         grep -F 'PASS exact 1.2.2-beta.1 retained catalog country' "$proof/beta24-upgraded-diagnostics.txt"
     fi
+    if [[ "$number" = 25 ]]; then
+        grep -F 'PASS exact 1.2.2 retained catalog country' "$proof/beta25-upgraded-diagnostics.txt"
+    fi
     adb shell pm path "$beta" | grep -F 'package:'
-    echo "PASS same-ID $historical to 1.2.2 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    echo "PASS same-ID $historical to 1.2.3-beta.1 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
     adb uninstall "$beta.test" >/dev/null
     adb uninstall "$beta" >/dev/null
 done
@@ -341,7 +348,7 @@ for attempt in {1..20}; do
     sleep 1
 done
 adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=1\.2\.3[[:space:]]*$'
-adb shell dumpsys package "$beta" | grep -F 'versionCode=28 '
+adb shell dumpsys package "$beta" | grep -F 'versionCode=29 '
 echo 'PASS AC010 installed the signed successor through Android system confirmation'
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
@@ -350,6 +357,6 @@ adb uninstall "$beta" >/dev/null
 adb shell pm path "$package" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS standalone debug prototype retained its independent v1 fixture after all twenty-four upgrades.'
+echo 'PASS standalone debug prototype retained its independent v1 fixture after all twenty-five upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null

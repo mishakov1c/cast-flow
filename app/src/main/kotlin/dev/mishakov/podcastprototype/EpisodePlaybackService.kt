@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.drawable.Icon
 import android.media.AudioManager
 import android.media.MediaMetadata
@@ -51,6 +52,13 @@ class EpisodePlaybackService : Service() {
     private var lastState = 0L
     private var episodeShown = ""
     private var durationShown = -1
+    private data class ArtworkKey(val selection: String, val episode: String, val podcast: String)
+    private var artworkLoader: ArtworkLoader? = null
+    private var artworkTransport: Transport? = null
+    private var artworkKey: ArtworkKey? = null
+    private var artworkPermit: ArtworkPermit? = null
+    private var artworkBitmap: Bitmap? = null
+    private var artworkRetry: Runnable? = null
     private val idle = Runnable { if (!runtime.playingOrLoading && !runtime.pending) finish() }
     private val verifyPaused = Runnable {
         if (!shown || closing || foreground || runtime.playingOrLoading || runtime.pending) return@Runnable
@@ -136,6 +144,7 @@ class EpisodePlaybackService : Service() {
         main.removeCallbacks(idle)
         main.removeCallbacks(verifyPaused)
         session.isActive = true
+        bindArtwork(network)
         metadata()
         state(PlaybackState.STATE_BUFFERING)
         // startForeground posts asynchronously. On resume the player is still paused
@@ -172,7 +181,8 @@ class EpisodePlaybackService : Service() {
             finish()
             return
         }
-        if (episodeShown != runtime.selection || durationShown != player.duration) metadata()
+        val artChanged = bindArtwork()
+        if (episodeShown != runtime.selection || durationShown != player.duration || artChanged) metadata()
         val now = SystemClock.elapsedRealtime()
         if (structural || now - lastState >= 5_000L) refreshPosition()
         if (!structural) return
@@ -222,18 +232,100 @@ class EpisodePlaybackService : Service() {
             if (playing) player.speedTenths / 10f else 0f, lastState).build())
     }
 
+    /** Start/cache-bind artwork independently of audio promotion and decoder startup.
+     * False means the same selection and RSS artwork sources are already bound. */
+    private fun bindArtwork(network: Transport? = null): Boolean {
+        val episode = runtime.player.episode ?: return false
+        val (cover, podcastCover) = runtime.systemArtworkSources(episode)
+        val key = ArtworkKey(runtime.selection, cover, podcastCover)
+        val changed = key != artworkKey
+        if (network != null && network !== artworkTransport) {
+            artworkPermit?.visible = false
+            artworkRetry?.let(main::removeCallbacks)
+            artworkRetry = null
+            artworkLoader?.close()
+            artworkTransport = network
+            artworkLoader = ArtworkLoader(applicationContext, network).apply { visible = true }
+            artworkPermit = null
+        }
+        if (!changed && artworkPermit != null) return false
+        if (changed) artworkBitmap = null // Never show the previous episode's artwork.
+        artworkPermit?.visible = false
+        artworkRetry?.let(main::removeCallbacks)
+        artworkRetry = null
+        artworkKey = key
+        val loader = artworkLoader ?: ArtworkLoader(applicationContext, Transport()).apply { visible = true }
+            .also { artworkLoader = it }
+        val permit = ArtworkPermit().apply { visible = true }
+        artworkPermit = permit
+        val download = runtime.systemArtworkMayFetch(episode)
+        var attempts = 0
+        fun current() = !closing && permit.visible && artworkPermit === permit &&
+            artworkKey == key && runtime.selection == key.selection
+        fun submit() {
+            if (!current()) return
+            val accepted = loader.loadForMedia(cover, podcastCover, download, permit) { bitmap ->
+                if (!current()) return@loadForMedia
+                artworkBitmap = bitmap
+                // A paused notice that was dismissed cannot be resurrected by an async image.
+                if (canRefreshArtwork()) {
+                    // Binder/notification failure is never an audio failure.
+                    runCatching { metadata(); publishNotification() }
+                }
+            }
+            if (!accepted && ++attempts < 80) {
+                val retry = Runnable { artworkRetry = null; submit() }
+                artworkRetry = retry
+                main.postDelayed(retry, 250L)
+            }
+        }
+        submit()
+        return changed
+    }
+
+    private fun currentArtwork(): Bitmap? =
+        artworkBitmap.takeIf { artworkKey?.selection == runtime.selection }
+
+    private fun canRefreshArtwork(): Boolean {
+        if (!shown || closing || !session.isActive) return false
+        if (foreground) return true
+        val existing = try {
+            notifications.activeNotifications.firstOrNull { it.id == NOTIFICATION && it.tag == null }
+        } catch (_: RuntimeException) { null }
+        val toggle = existing?.notification?.actions?.getOrNull(1)?.actionIntent ?: return false
+        return toggle == pauseAction().actionIntent ||
+            toggle == action(PLAY, R.drawable.ic_playback_start, R.string.playback_play, 8315).actionIntent
+    }
+
+    private fun clearArtwork() {
+        artworkPermit?.visible = false
+        artworkPermit = null
+        artworkRetry?.let(main::removeCallbacks)
+        artworkRetry = null
+        artworkLoader?.close()
+        artworkLoader = null
+        artworkTransport = null
+        artworkKey = null
+        artworkBitmap = null
+    }
+
     private fun metadata() {
         val player = runtime.player
         val ep = player.episode ?: return
         episodeShown = runtime.selection
         durationShown = player.duration
-        session.setMetadata(MediaMetadata.Builder()
+        val data = MediaMetadata.Builder()
             .putString(MediaMetadata.METADATA_KEY_TITLE, ep.title.take(256))
             .putString(MediaMetadata.METADATA_KEY_ARTIST, ep.show.take(256))
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, ep.title.take(256))
             .putString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE, ep.show.take(256))
             .putLong(MediaMetadata.METADATA_KEY_DURATION, player.duration.toLong())
-            .build())
+        currentArtwork()?.let { bitmap ->
+            data.putBitmap(MediaMetadata.METADATA_KEY_ART, bitmap)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bitmap)
+                .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, bitmap)
+        }
+        session.setMetadata(data.build())
     }
 
     private fun skip(action: String) {
@@ -292,6 +384,7 @@ class EpisodePlaybackService : Service() {
             .setOnlyAlertOnce(true)
             .setOngoing(playing)
         if (episode != null) {
+            currentArtwork()?.let { builder.setLargeIcon(it) }
             builder.setStyle(Notification.MediaStyle().setMediaSession(session.sessionToken)
                 .setShowActionsInCompactView(0, 1, 2))
                 .addAction(action(BACK, R.drawable.ic_playback_rewind, R.string.playback_back15, 8313))
@@ -306,6 +399,7 @@ class EpisodePlaybackService : Service() {
     private fun finish() {
         if (closing) return
         closing = true
+        clearArtwork()
         main.removeCallbacks(verifyPaused)
         runtime.stop()
         main.removeCallbacks(idle)
@@ -324,6 +418,7 @@ class EpisodePlaybackService : Service() {
 
     override fun onDestroy() {
         closing = true
+        clearArtwork()
         main.removeCallbacksAndMessages(null)
         observeNoisy(false)
         runtime.detach(this)
