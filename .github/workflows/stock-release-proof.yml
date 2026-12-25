@@ -58,9 +58,7 @@ jobs:
           emulator-boot-timeout: 480
           disable-animations: true
           script: |
-            set -euo pipefail
-            source tools/stock-release-candidate.env
-            python3 tools/verify_stock_release.py "$MODE" --stable "$RUNNER_TEMP/stock-apks/stable.apk" --beta "$RUNNER_TEMP/stock-apks/beta.apk" --candidate "$RUNNER_TEMP/stock-apks/candidate.apk" --hash "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/stock-apks/stock-proof.log"
+            bash -euo pipefail -c 'source tools/stock-release-candidate.env; python3 tools/verify_stock_release.py "$MODE" --stable "$RUNNER_TEMP/stock-apks/stable.apk" --beta "$RUNNER_TEMP/stock-apks/beta.apk" --candidate "$RUNNER_TEMP/stock-apks/candidate.apk" --hash "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/stock-apks/stock-proof.log"'
       - name: Upload synthetic evidence only (exclude signed binaries and database)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
