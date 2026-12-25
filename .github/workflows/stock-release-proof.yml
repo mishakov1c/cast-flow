@@ -1,0 +1,78 @@
+name: Castflow AC022 production-signed stock verification
+on:
+  push:
+    branches: ['verify/castflow-ac022-stock']
+permissions:
+  contents: read
+jobs:
+  stock:
+    name: Actual production-signed stock Android verification
+    permissions:
+      contents: write
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+      - name: Install SDK and verify exact signed artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          source tools/stock-release-candidate.env
+          mkdir -p "$RUNNER_TEMP/stock-apks"
+          sdkmanager "build-tools;36.0.0" "platform-tools"
+          curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1/Castflow-1.2.1.apk -o "$RUNNER_TEMP/stock-apks/stable.apk"
+          curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.1-beta.2/Castflow-1.2.1-beta.2.apk -o "$RUNNER_TEMP/stock-apks/beta.apk"
+          if [ "$MODE" = upgrade ]; then
+            # Read only the named asset of this repository; no signing secret on the runner.
+            gh api "/repos/mishakov1c/cast-flow/releases?per_page=100" | jq -e --argjson asset "$ASSET_ID" --arg sha "$CANDIDATE_SHA" 'any(.[]; .tag_name == "v1.2.2-beta.1" and .draft == true and .prerelease == true and .target_commitish == "03c4f399697f54a5d82b1f6867b33abaf066cb87" and any(.assets[]; .id == $asset and .name == "Castflow-1.2.2-beta.1.apk" and .digest == ("sha256:" + $sha)))' >/dev/null
+            gh api "/repos/mishakov1c/cast-flow/releases/assets/$ASSET_ID" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/stock-apks/candidate.apk"
+          else
+            echo "Only unpublished upgrade mode is allowed" >&2; exit 1
+          fi
+          unset GH_TOKEN
+          cd "$RUNNER_TEMP/stock-apks"
+          printf '%s  %s\n' 6f958cb4d9de3784cac68278491d542b0251213180e54f28e58cbcc013fcbddc stable.apk de230957a2c4ab3f1961248ae61e9c4a45e056e866b5e5304f8415ea8e748917 beta.apk "$CANDIDATE_SHA" candidate.apk | sha256sum --check
+          test "$(stat -c %s candidate.apk)" -eq "$CANDIDATE_SIZE"
+          for apk in stable.apk beta.apk candidate.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -F 'Signer #1 certificate SHA-256 digest: 8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1'
+          done
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging candidate.apk | grep -F "package: name='dev.mishakov.awesomecast' versionCode='26' versionName='1.2.2-beta.1'"
+          sudo chown "$USER" /dev/kvm
+      - name: Actual stock Android proof (no temporary signing and no access to user data)
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          emulator-boot-timeout: 480
+          disable-animations: true
+          script: |
+            bash -euo pipefail -c 'source tools/stock-release-candidate.env; python3 tools/verify_stock_release.py "$MODE" --stable "$RUNNER_TEMP/stock-apks/stable.apk" --beta "$RUNNER_TEMP/stock-apks/beta.apk" --candidate "$RUNNER_TEMP/stock-apks/candidate.apk" --hash "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/stock-apks/stock-proof.log"'
+      - name: Upload synthetic evidence only (exclude signed binaries and database)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Castflow-stock-release-evidence
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/stock-apks/stock-proof.log
+            ${{ runner.temp }}/castflow-stock-proof/**/*.xml
+          if-no-files-found: warn
+      - name: Erase only the ephemeral signed candidate file
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/stock-apks/candidate.apk"
+
