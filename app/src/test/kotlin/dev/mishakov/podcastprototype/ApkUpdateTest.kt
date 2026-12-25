@@ -63,7 +63,7 @@ class ApkUpdateTest {
     @Test fun optOutBlocksStaleDownloadsBeforeConnectAndBeforeRedirect() {
         val app = RuntimeEnvironment.getApplication()
         val preferences = UpdatePreferences(app)
-        val beta = candidate("1.2.2-beta.2")
+        val beta = candidate("1.2.3-beta.1")
         assertFalse(preferences.includeBeta)
         assertThrows(IllegalArgumentException::class.java) {
             ApkUpdate.download(app, beta, {}) { error("Stale APK request reached the network") }
@@ -111,12 +111,12 @@ class ApkUpdateTest {
         val app = RuntimeEnvironment.getApplication()
         try {
             assertThrows(InterruptedIOException::class.java) {
-                ApkUpdate.download(app, candidate("1.2.2"), { Thread.currentThread().interrupt() }) { ReleaseConnection(it, "abc") }
+                ApkUpdate.download(app, candidate("1.2.3"), { Thread.currentThread().interrupt() }) { ReleaseConnection(it, "abc") }
             }
         } finally { Thread.interrupted() }
         assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
         assertThrows(IllegalArgumentException::class.java) {
-            ApkUpdate.download(app, candidate("1.2.2"), {}) { ReleaseConnection(it, "abd") }
+            ApkUpdate.download(app, candidate("1.2.3"), {}) { ReleaseConnection(it, "abd") }
         }
         assertTrue(ApkUpdate.directory(app).listFiles().orEmpty().isEmpty())
     }
