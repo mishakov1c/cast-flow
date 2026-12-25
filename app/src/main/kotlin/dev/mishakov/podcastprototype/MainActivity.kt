@@ -32,6 +32,8 @@ open class MainActivity : Activity(), Playback.Listener {
     private val ui = Handler(Looper.getMainLooper())
     private val operation = AtomicInteger()
     private var feedRequest: Future<*>? = null
+    internal var manualProgress: RefreshProgress? = null
+        private set
     private val store get() = audio.store
     private val disk get() = audio.disk
     private lateinit var transport: Transport
@@ -398,37 +400,60 @@ open class MainActivity : Activity(), Playback.Listener {
         val feeds = library.shows.keys.toList()
         if (feeds.isEmpty()) { screen.warning("Нет подписок для обновления."); return }
         val id = operation.incrementAndGet()
+        audio.feedGeneration++
         val playing = player.episode
+        val active = { operation.get() == id }
         fetching = true
+        manualProgress = RefreshProgress(feeds.size)
         screen.busy(true)
+        screen.refreshProgress(requireNotNull(manualProgress))
         feedRequest = requests.submit worker@ {
-            var successes = 0
-            for (source in feeds) {
-                if (Thread.currentThread().isInterrupted || operation.get() != id) break
-                try {
-                    val updated = transport.feed(source)
-                    if (operation.get() != id) break
-                    disk.submit {
-                        if (operation.get() == id) store.save(updated, true) { downloads.retain(it) || it.same(playing) }
-                    }.get()
-                    if (operation.get() == id) successes++
-                } catch (_: InterruptedException) { Thread.currentThread().interrupt(); break }
-                catch (_: Exception) { /* Other subscriptions stay independent. */ }
-            }
-            if (operation.get() != id) return@worker
             try {
+                val snapshots = disk.submit<Map<String, Library.RefreshSnapshot?>> {
+                    feeds.associateWith(store::refreshSnapshot)
+                }.get()
+                var lastRendered = 0
+                var lastRenderAt = 0L
+                val result = ManualRefresh(audio.refreshWorkers).run(feeds, active, { source ->
+                    val before = snapshots[source]
+                    if (before == null || !active()) RefreshOutcome.FAILED else {
+                        val read = transport.refreshFeed(source, before.validator, active, limits = audio.refreshLimits)
+                        fun commit(value: FeedRead): RefreshOutcome? = disk.submit<RefreshOutcome?> {
+                            if (!active()) return@submit RefreshOutcome.FAILED
+                            store.commitRefresh(source, before, value) { downloads.retain(it) || it.same(playing) || it.same(player.episode) }
+                                .also { if (it == RefreshOutcome.UPDATED) audio.feedRevision++ }
+                        }.get()
+                        commit(read) ?: if (active()) commit(transport.refreshFeed(source, null, active,
+                            limits = audio.refreshLimits)) ?: RefreshOutcome.FAILED else RefreshOutcome.FAILED
+                    }
+                }) { progress ->
+                    val updated = if (progress.updated > lastRendered && (progress.done == progress.total ||
+                            android.os.SystemClock.elapsedRealtime() - lastRenderAt >= 350)) {
+                        lastRendered = progress.updated
+                        lastRenderAt = android.os.SystemClock.elapsedRealtime()
+                        disk.submit<Library.State> { store.load() }.get()
+                    } else null
+                    post {
+                        if (active()) {
+                            manualProgress = progress
+                            if (updated != null) { replaceLibrary(updated); screen.refreshEpisodes() }
+                            screen.refreshProgress(progress)
+                        }
+                    }
+                } ?: return@worker
                 val updated = disk.submit<Library.State> { store.load() }.get()
                 post {
-                    if (operation.get() == id) {
+                    if (active()) {
                         fetching = false
-                        screen.busy(false)
+                        manualProgress = null
                         replaceLibrary(updated)
                         screen.refreshEpisodes()
-                        if (successes == 0) screen.warning("Не удалось обновить подписки.")
-                        else if (successes < feeds.size) screen.warning("Обновлено: $successes из ${feeds.size} подписок.")
-                        else toast("Подписки обновлены")
+                        screen.busy(false)
+                        screen.refreshResult(result)
                     }
                 }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
             } catch (_: Exception) { failure(id, Problem.DB) }
         }
     }
@@ -502,15 +527,31 @@ open class MainActivity : Activity(), Playback.Listener {
         if (operation.get() == id) {
             saving = false
             fetching = false
+            manualProgress = null
             screen.busy(false)
             screen.warning(message)
         }
     }
 
     private fun cancel() {
-        operation.incrementAndGet()
+        val wasManual = manualProgress != null
+        val id = operation.incrementAndGet()
         feedRequest?.cancel(true)
         fetching = false
+        manualProgress = null
+        if (wasManual && !disposed) {
+            // Already committed feeds remain visible after cancellation.
+            disk.execute {
+                val current = try { store.load() } catch (_: RuntimeException) { return@execute }
+                post {
+                    if (operation.get() == id && !fetching && !saving) {
+                        replaceLibrary(current)
+                        screen.refreshEpisodes()
+                        screen.refreshCanceled()
+                    }
+                }
+            }
+        }
     }
 
     fun unsubscribe(show: Podcast) {

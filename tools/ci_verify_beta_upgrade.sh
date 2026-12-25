@@ -28,6 +28,7 @@ previous16="$RUNNER_TEMP/accepted-beta/Castflow-0.4.0-beta.4.apk"
 previous17="$RUNNER_TEMP/accepted-beta/Castflow-1.0.0.apk"
 previous18="$RUNNER_TEMP/accepted-beta/Castflow-1.1.0-beta.1.apk"
 previous19="$RUNNER_TEMP/accepted-beta/Castflow-1.2.0-beta.1.apk"
+previous20="$RUNNER_TEMP/accepted-beta/Castflow-1.2.0.apk"
 candidate=app/build/outputs/apk/debug/app-debug.apk
 debug_test=app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 unsigned=app/build/outputs/apk/release/app-release-unsigned.apk
@@ -75,6 +76,7 @@ verify_historical "$previous17" '1.0.0' 19 '34aee04c5584a9d4504c5cd662163bebc2a3
 
 verify_historical "$previous18" '1.1.0-beta.1' 20 'e9feed8d6fbaa0cc783c4b8c770b0355f38c692cb1d7bda080d6250164f14a6f'
 verify_historical "$previous19" '1.2.0-beta.1' 21 '9e62d5e78fc8c9be55d3c9f64688127d836eb4fa6ceeb5bbe25a67d2ab73f871'
+verify_historical "$previous20" '1.2.0' 22 'dfd1da4881a076cd1340e23b5ea6001698f51be813fb06ead0b94ed0db05ccf0'
 
 wake() {
     adb shell input keyevent KEYCODE_WAKEUP
@@ -206,11 +208,12 @@ sign_fixture "$previous16" "$proof/prior16-fixture.apk"
 sign_fixture "$previous17" "$proof/prior17-fixture.apk"
 sign_fixture "$previous18" "$proof/prior18-fixture.apk"
 sign_fixture "$previous19" "$proof/prior19-fixture.apk"
+sign_fixture "$previous20" "$proof/prior20-fixture.apk"
 sign_fixture "$unsigned" "$proof/current-fixture.apk"
 sign_fixture app/build-ci-beta-probe/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$proof/beta-probe.apk"
 
 # Android must reject a wrong-signer update over each untouched production APK.
-for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11" "$previous12" "$previous13" "$previous14" "$previous15" "$previous16" "$previous17" "$previous18" "$previous19"; do
+for published in "$previous1" "$previous2" "$previous3" "$previous4" "$previous5" "$previous6" "$previous7" "$previous8" "$previous9" "$previous10" "$previous11" "$previous12" "$previous13" "$previous14" "$previous15" "$previous16" "$previous17" "$previous18" "$previous19" "$previous20"; do
     adb install --no-incremental "$published"
     incompatible="$(adb install --no-incremental -r "$proof/current-fixture.apk" 2>&1 || true)"
     printf '%s\n' "$incompatible" | grep -F 'INSTALL_FAILED_UPDATE_INCOMPATIBLE'
@@ -224,10 +227,10 @@ probe "$beta" 'BetaLaunchProbe#actualReleaseOpensASeparateEmptyLibrary' upgradeF
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
 
-# Seed all nineteen exact historical APKs in separate clean emulator profiles. The
+# Seed all twenty exact historical APKs in separate clean emulator profiles. The
 # shared test signature simulates the owner keeping the same production signer;
 # package names, APK payloads, version codes and the in-place update are real.
-for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
+for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
     case "$number" in
         10) historical="0.3.0-beta.1" ;;
         11) historical="0.3.0-beta.2" ;;
@@ -239,6 +242,7 @@ for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
         17) historical="1.0.0" ;;
         18) historical="1.1.0-beta.1" ;;
         19) historical="1.2.0-beta.1" ;;
+        20) historical="1.2.0" ;;
         *) historical="0.2.0-beta.$number" ;;
     esac
     adb install --no-incremental "$proof/prior$number-fixture.apk"
@@ -255,11 +259,43 @@ for number in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do
     if [[ "$number" = 19 ]]; then
         grep -F 'PASS exact 1.2.0-beta.1 retained catalog country' "$proof/beta19-upgraded-diagnostics.txt"
     fi
+    if [[ "$number" = 20 ]]; then
+        grep -F 'PASS exact 1.2.0 retained catalog country' "$proof/beta20-upgraded-diagnostics.txt"
+    fi
     adb shell pm path "$beta" | grep -F 'package:'
-    echo "PASS same-ID $historical to 1.2.0 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
+    echo "PASS same-ID $historical to 1.2.1-beta.1 upgrade retained private audio bytes, subscription, position and speed; playback stays off until tapped."
     adb uninstall "$beta.test" >/dev/null
     adb uninstall "$beta" >/dev/null
 done
+
+# Measure the real old release UI on the same emulator, with identical synthetic responses.
+adb install --no-incremental "$proof/prior20-fixture.apk"
+adb install --no-incremental -t "$proof/beta-probe.apk"
+adb shell wm density 160
+adb shell wm size 320x760
+adb shell cmd uimode night yes
+probe "$beta" 'ManualRefreshBaselineProbe#actualStableRefreshSequential' ac020Fixture ac020-baseline
+mkdir -p "$RUNNER_TEMP/castflow-refresh/baseline"
+adb pull "/sdcard/Android/data/$beta/files/ac020-refresh/metrics.csv" "$RUNNER_TEMP/castflow-refresh/baseline/metrics.csv"
+adb shell wm size reset
+adb shell wm density reset
+adb shell cmd uimode night auto
+adb uninstall "$beta.test" >/dev/null
+adb uninstall "$beta" >/dev/null
+python3 - "$RUNNER_TEMP/castflow-refresh" <<'PYMETRICS'
+import csv,pathlib,sys
+p=pathlib.Path(sys.argv[1])
+def get(which):
+    return {row['run']: {k:int(v) for k,v in row.items() if k!='run'} for row in csv.DictReader((p/which/'metrics.csv').open())}
+before,after=get('baseline'),get('candidate')
+assert before['cold']['requests']==after['cold']['requests']==before['warm']['requests']==after['warm']['requests']==7
+assert before['cold']['rss_body_bytes']==after['cold']['rss_body_bytes']>0
+assert before['warm']['rss_body_bytes']==before['cold']['rss_body_bytes']
+assert after['warm']['rss_body_bytes']==0 and after['warm']['not_modified']==6
+assert after['cold']['elapsed_ms']<before['cold']['elapsed_ms']
+assert after['warm']['elapsed_ms']<before['warm']['elapsed_ms']
+print('AC020 actual stable vs candidate:', before, after)
+PYMETRICS
 
 # Test-only successor. Installation must come from the candidate's system UI.
 sign_fixture app/build-ci-next/outputs/apk/release/app-release-unsigned.apk "$proof/next-fixture.apk"
@@ -277,7 +313,7 @@ for attempt in {1..20}; do
     sleep 1
 done
 adb shell dumpsys package "$beta" | grep -E '^[[:space:]]*versionName=1\.2\.1[[:space:]]*$'
-adb shell dumpsys package "$beta" | grep -F 'versionCode=23 '
+adb shell dumpsys package "$beta" | grep -F 'versionCode=24 '
 echo 'PASS AC010 installed the signed successor through Android system confirmation'
 adb uninstall "$beta.test" >/dev/null
 adb uninstall "$beta" >/dev/null
@@ -286,6 +322,6 @@ adb uninstall "$beta" >/dev/null
 adb shell pm path "$package" | grep -F 'package:'
 adb exec-out run-as "$package" cat no_backup/subscriptions.db > "$proof/debug-unchanged.db"
 cmp "$proof/after.db" "$proof/debug-unchanged.db"
-echo 'PASS standalone debug prototype retained its independent v1 fixture after all nineteen upgrades.'
+echo 'PASS standalone debug prototype retained its independent v1 fixture after all twenty upgrades.'
 adb uninstall "$package.test" >/dev/null
 adb uninstall "$package" >/dev/null

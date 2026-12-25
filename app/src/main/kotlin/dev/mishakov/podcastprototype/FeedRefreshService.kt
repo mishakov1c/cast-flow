@@ -37,7 +37,7 @@ internal class FeedBatch(
             val source = sources[(start + attempted) % sources.size]
             attempted++
             try {
-                val feed = transport.feedWhile(source, active, networkAllowed)
+                val feed = requireNotNull(transport.refreshFeed(source, null, active, networkAllowed, runtime.refreshLimits).show)
                 if (!active()) return null
                 val saved = runtime.disk.submit<Boolean> {
                     if (!active()) return@submit false

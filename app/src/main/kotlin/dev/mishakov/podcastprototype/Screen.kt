@@ -300,6 +300,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 else -> "Мои подписки"
             })
         }
+        if (app.timeline && !expanded && preview == null && !app.settingsOpen && current == null) {
+            message = d.line(shell, d.label("", 13, d.muted)).apply {
+                setPadding(d.dp(12), d.dp(3), d.dp(12), d.dp(5))
+                accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+                visibility = View.GONE
+            }
+        }
         val target = d.add(shell, ScrollView(app), ALL, 0, 1f)
         scroll = target
         target.setOnScrollChangeListener { _, _, _, _, _ -> if (scroll === target) queueCovers() }
@@ -373,8 +380,8 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                     } else episodes(app.orderedDownloads(stored), true, true)
                 }
                 app.timeline -> {
-                    message = note()
                     searchEpisodes(app.library.feed, true)
+                    app.manualProgress?.let { busy(true); refreshProgress(it) }
                 }
                 else -> {
                     subscriptions()
@@ -603,6 +610,30 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             it.setTextColor(d.muted)
             it.text = if (busy) "Загружаем выпуски…" else ""
             it.visibility = if (busy) View.VISIBLE else View.GONE
+        }
+    }
+
+    fun refreshProgress(progress: RefreshProgress) {
+        message?.apply {
+            setTextColor(d.muted)
+            text = "Обновление: " + progress.done + " из " + progress.total
+            visibility = View.VISIBLE
+        }
+    }
+
+    fun refreshResult(progress: RefreshProgress) {
+        message?.apply {
+            setTextColor(if (progress.failed > 0) d.error else d.muted)
+            text = "Обновлено: " + progress.updated + " · Без изменений: " + progress.unchanged + " · Ошибки: " + progress.failed
+            visibility = View.VISIBLE
+        }
+    }
+
+    fun refreshCanceled() {
+        message?.apply {
+            setTextColor(d.muted)
+            text = "Обновление отменено"
+            visibility = View.VISIBLE
         }
     }
 

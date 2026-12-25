@@ -63,7 +63,7 @@ class ApkUpdateTest {
     @Test fun optOutBlocksStaleDownloadsBeforeConnectAndBeforeRedirect() {
         val app = RuntimeEnvironment.getApplication()
         val preferences = UpdatePreferences(app)
-        val beta = candidate("1.2.1-beta.1")
+        val beta = candidate("1.2.2-beta.1")
         assertFalse(preferences.includeBeta)
         assertThrows(IllegalArgumentException::class.java) {
             ApkUpdate.download(app, beta, {}) { error("Stale APK request reached the network") }

@@ -52,7 +52,7 @@ class Playback @JvmOverloads constructor(
         fun save(episode: Podcast.Episode, positionMs: Int)
     }
 
-    @JvmField var episode: Podcast.Episode? = null
+    @Volatile @JvmField var episode: Podcast.Episode? = null
     @JvmField var position = 0
     @JvmField var duration = 0
     @JvmField var loading = false

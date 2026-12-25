@@ -54,6 +54,16 @@ class Library(context: Context) : SQLiteOpenHelper(
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
         if (!db.isReadOnly) db.execSQL("CREATE TABLE IF NOT EXISTS catalog_alias(url TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE)")
+        if (!db.isReadOnly) {
+            // Additive extension; triggers invalidate evidence even on older clients.
+            db.execSQL("CREATE TABLE IF NOT EXISTS rss_snapshot(source TEXT PRIMARY KEY NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE, identity TEXT NOT NULL, endpoint TEXT, etag TEXT, modified TEXT)")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_new AFTER INSERT ON podcasts BEGIN INSERT INTO rss_snapshot(source,identity) VALUES(new.url,lower(hex(randomblob(16)))); END")
+            db.execSQL("INSERT OR IGNORE INTO rss_snapshot(source,identity) SELECT url,lower(hex(randomblob(16))) FROM podcasts")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_podcast_change AFTER UPDATE ON podcasts BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source=old.url; END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_episode_insert AFTER INSERT ON episodes BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source=new.channel AND endpoint IS NOT NULL; END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_episode_delete AFTER DELETE ON episodes BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source=old.channel AND endpoint IS NOT NULL; END")
+            db.execSQL("CREATE TRIGGER IF NOT EXISTS rss_episode_metadata AFTER UPDATE OF name,seconds,published,description,artwork,page,audio,channel ON episodes BEGIN UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE (source=old.channel OR source=new.channel) AND endpoint IS NOT NULL; END")
+        }
     }
 
     private fun sourceFor(db: SQLiteDatabase, url: String): String? {
@@ -114,6 +124,48 @@ class Library(context: Context) : SQLiteOpenHelper(
         }
         state.feed.sortByDescending { it.published }
         return state
+    }
+
+    internal data class RefreshSnapshot(val identity: String, val validator: FeedValidator?)
+
+    internal fun refreshSnapshot(source: String): RefreshSnapshot? {
+        val db = readableDatabase
+        return db.rawQuery("SELECT identity,endpoint,etag,modified FROM rss_snapshot WHERE source=?", arrayOf(source)).use {
+            if (!it.moveToFirst()) return null
+            val valid = it.getString(1)?.let { endpoint ->
+                FeedValidator(endpoint, it.getString(2), it.getString(3)).takeIf { value -> value.usable }
+            }?.takeIf {
+                db.rawQuery("SELECT 1 FROM episodes WHERE channel=? LIMIT 1", arrayOf(source)).use { rows -> rows.moveToFirst() }
+            }
+            RefreshSnapshot(it.getString(0), valid)
+        }
+    }
+
+    /** Shared disk executor; cache evidence is committed atomically with RSS rows. */
+    internal fun commitRefresh(source: String, before: RefreshSnapshot, read: FeedRead,
+                               keepOffline: (Podcast.Episode) -> Boolean): RefreshOutcome? {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val current = refreshSnapshot(source) ?: return RefreshOutcome.FAILED
+            if (current.identity != before.identity) return RefreshOutcome.FAILED
+            val show = read.show
+            if (show == null) {
+                if (before.validator == null || current.validator != before.validator) return null
+                db.setTransactionSuccessful()
+                return RefreshOutcome.UNCHANGED
+            }
+            if (show.source != source) return RefreshOutcome.FAILED
+            save(show, true, keepOffline)
+            val fields = ContentValues().apply {
+                put("endpoint", read.validator?.endpoint)
+                put("etag", read.validator?.etag)
+                put("modified", read.validator?.modified)
+            }
+            check(db.update("rss_snapshot", fields, "source=? AND identity=?", arrayOf(source, before.identity)) == 1)
+            db.setTransactionSuccessful()
+            return RefreshOutcome.UPDATED
+        } finally { db.endTransaction() }
     }
 
     private data class Previous(val position: Long, val touched: Long, val episode: Podcast.Episode, val listened: Int)

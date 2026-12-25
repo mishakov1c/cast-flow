@@ -191,7 +191,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun channelSwitchPersistsWithoutStartupChecksAndReplacesTheOldOffer() {
-        val beta = "1.2.1-beta.1"
+        val beta = "1.2.2-beta.1"
         fun settings(app: UpdateActivity): Switch {
             ready(app)
             val root = requireNotNull(app.findViewById<View>(android.R.id.content))
@@ -214,7 +214,7 @@ class CastflowScreenshotsTest {
             toggle.performClick()
             val dialog = latest()
             awaitStatus { message(dialog).contains("Доступно обновление $beta") }
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.0 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.1-beta.1 · Бета-канал"))
             assertEquals(1, app.checks.get())
             assertEquals(0, app.downloadsStarted.get())
             dialog.dismiss()
@@ -252,7 +252,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.0 · Стабильный канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.1-beta.1 · Стабильный канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
