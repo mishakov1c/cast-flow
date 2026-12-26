@@ -7,8 +7,6 @@ permissions:
 jobs:
   stock:
     name: Actual production-signed stock Android verification
-    permissions:
-      contents: write
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -21,8 +19,6 @@ jobs:
           java-version: '21'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
       - name: Install SDK and verify exact signed artifacts
-        env:
-          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -30,18 +26,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stock-apks"
           sdkmanager "build-tools;36.0.0" "platform-tools"
           curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.2/Castflow-1.2.2.apk -o "$RUNNER_TEMP/stock-apks/stable.apk"
-          if [ "$MODE" = upgrade ]; then
-            # Read only the named asset of this repository; no signing secret on the runner.
-            gh api "/repos/mishakov1c/cast-flow/releases?per_page=100" | jq -e --argjson asset "$ASSET_ID" --arg sha "$CANDIDATE_SHA" 'any(.[]; .tag_name == "v1.2.3-beta.1" and .draft == true and .prerelease == true and .target_commitish == "538f1db912fdbff5c2cde562a108417f983814c4" and any(.assets[]; .id == $asset and .name == "Castflow-1.2.3-beta.1.apk" and .digest == ("sha256:" + $sha)))' >/dev/null
-            gh api "/repos/mishakov1c/cast-flow/releases/assets/$ASSET_ID" -H 'Accept: application/octet-stream' > "$RUNNER_TEMP/stock-apks/candidate.apk"
-          else
-            echo "Only unpublished upgrade mode allowed" >&2; exit 1
-          fi
-          unset GH_TOKEN
+          test "$MODE" = updater
+          curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.2-beta.1/Castflow-1.2.2-beta.1.apk -o "$RUNNER_TEMP/stock-apks/beta.apk"
+          curl -fsSL https://github.com/mishakov1c/cast-flow/releases/download/v1.2.3-beta.1/Castflow-1.2.3-beta.1.apk -o "$RUNNER_TEMP/stock-apks/candidate.apk"
           cd "$RUNNER_TEMP/stock-apks"
-          printf '%s  %s\n' 96e3bc31ffbcd4f680b3318b282bec59f2ffb7ed308b140405a468e46c74e02e stable.apk "$CANDIDATE_SHA" candidate.apk | sha256sum --check
+          printf '%s  %s\n' 96e3bc31ffbcd4f680b3318b282bec59f2ffb7ed308b140405a468e46c74e02e stable.apk a2549caef17766b7cd574bd5d83076689bb78002ec14d1fbb903cc145e02cfe5 beta.apk "$CANDIDATE_SHA" candidate.apk | sha256sum --check
           test "$(stat -c %s candidate.apk)" -eq "$CANDIDATE_SIZE"
-          for apk in stable.apk candidate.apk; do
+          for apk in stable.apk beta.apk candidate.apk; do
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" | grep -F 'Signer #1 certificate SHA-256 digest: 8e20355cddd97b21df3379883efc3fa0e153c1a93999f2c32c970fa73ef34ab1'
           done
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging candidate.apk | grep -F "package: name='dev.mishakov.awesomecast' versionCode='28' versionName='1.2.3-beta.1'"
@@ -57,7 +48,7 @@ jobs:
           emulator-boot-timeout: 480
           disable-animations: true
           script: |
-            bash -euo pipefail -c 'source tools/stock-release-candidate.env; python3 tools/verify_stock_release.py "$MODE" --stable "$RUNNER_TEMP/stock-apks/stable.apk" --candidate "$RUNNER_TEMP/stock-apks/candidate.apk" --hash "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/stock-apks/stock-proof.log"'
+            bash -euo pipefail -c 'source tools/stock-release-candidate.env; python3 tools/verify_stock_release.py "$MODE" --stable "$RUNNER_TEMP/stock-apks/stable.apk" --beta "$RUNNER_TEMP/stock-apks/beta.apk" --candidate "$RUNNER_TEMP/stock-apks/candidate.apk" --hash "$CANDIDATE_SHA" | tee "$RUNNER_TEMP/stock-apks/stock-proof.log"'
       - name: Upload synthetic evidence only (exclude signed binaries and database)
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
