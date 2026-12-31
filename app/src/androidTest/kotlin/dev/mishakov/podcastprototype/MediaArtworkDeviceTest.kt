@@ -231,17 +231,59 @@ class MediaArtworkDeviceTest {
                 verify(c.title,Color.GREEN)
                 assertNull(hits[offlineArt])
                 assertEquals(1,hits[c.audio]) // initial download only, no audio streaming
-                val before=controller()?.playbackState?.position?:0L
+                // A nonzero marker makes a restart from the beginning observable.
+                // The runtime position after a decoder tick is not the Android
+                // MediaController estimate (PLAYING snapshots are extrapolated by
+                // MediaSessionRecord since the last published position).
+                fun decodedPosition(): Int {
+                    var value = -1
+                    probe.runOnMainSync { value = PlaybackRuntime.get(context).player.position }
+                    return value
+                }
                 val media=requireNotNull(controller())
+                media.transportControls.seekTo(24_000L)
+                waitFor("The offline decoder did not progress from the seek marker") {
+                    val position = decodedPosition()
+                    position in 24_300..28_000
+                }
+                val before=requireNotNull(media.playbackState).position
+                val beforeDecoded=decodedPosition()
                 media.transportControls.pause()
-                waitFor("Pause via actual system media session"){controller()?.playbackState?.state==PlaybackState.STATE_PAUSED}
-                assertEquals(Color.GREEN,color(requireNotNull(controller()?.metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART))))
+                waitFor("Pause via actual system media session"){media.playbackState?.state==PlaybackState.STATE_PAUSED}
+                val pausedDecoded=decodedPosition()
+                val paused=requireNotNull(media.playbackState).position
+                assertTrue("Pause rewound decoder: before=$beforeDecoded paused=$pausedDecoded",
+                    pausedDecoded >= beforeDecoded)
+                assertEquals("Paused media session must report the sampled decoder position",
+                    pausedDecoded.toLong(), paused)
+                assertEquals(Color.GREEN,color(requireNotNull(media.metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART))))
+                SystemClock.sleep(800)
+                assertEquals("Decoder position changed while paused",pausedDecoded,decodedPosition())
                 media.transportControls.play()
-                waitFor("Resume via actual system media session"){controller()?.playbackState?.state==PlaybackState.STATE_PLAYING}
+                waitFor("Resume via actual system media session"){media.playbackState?.state==PlaybackState.STATE_PLAYING}
+                val firstResumed=requireNotNull(media.playbackState).position
+                val firstResumedDecoded=decodedPosition()
+                assertTrue("Resume rewound decoder: paused=$pausedDecoded resumed=$firstResumedDecoded",
+                    firstResumedDecoded >= pausedDecoded)
+                // Compare the extrapolated controller snapshot only after new
+                // real progress, rather than immediately after publishing PLAYING
+                // from the last (coarser) decoder sample. Keep the original
+                // monotonic controller assertion and check the decoder throughout.
+                waitFor("Offline decoder/media position did not advance after resume") {
+                    val resumedDecoded=decodedPosition()
+                    assertTrue("Decoder returned to an earlier position: paused=$pausedDecoded resumed=$resumedDecoded",
+                        resumedDecoded >= pausedDecoded)
+                    resumedDecoded > pausedDecoded + 300 &&
+                        (media.playbackState?.position?:-1L)>=before
+                }
                 verify(c.title,Color.GREEN)
                 assertNull(hits[offlineArt])
                 assertEquals(1,hits[c.audio])
-                assertTrue((controller()?.playbackState?.position?:0L)>=before)
+                val after=requireNotNull(media.playbackState).position
+                assertTrue("Media position regressed: before=$before after=$after",after>=before)
+                File(output,"system-ui.txt").appendText(
+                    "pause/resume: controller before=$before paused=$paused firstResumed=$firstResumed after=$after; "+
+                        "decoder before=$beforeDecoded paused=$pausedDecoded firstResumed=$firstResumedDecoded after=${decodedPosition()}\n")
             }
         } finally {
             shell("cmd statusbar collapse")
