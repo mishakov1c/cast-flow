@@ -349,7 +349,7 @@ class CastflowScreenshotsTest {
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
             app.updatePreferences.includeBeta = true
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("0.3.0"), releaseJson("1.2.3-beta.2"))) }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.3"), releaseJson("1.2.3-beta.2"))) }
             val reopened = aboutFromToolbar(app)
             awaitStatus { message(reopened) == "Установлена последняя версия" }
             val window = requireNotNull(reopened.window)
