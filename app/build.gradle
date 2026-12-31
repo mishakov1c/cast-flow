@@ -21,8 +21,8 @@ android {
         applicationId = isBetaProbe ? "dev.mishakov.awesomecast" : "dev.mishakov.podcastprototype"
         minSdk = 26
         targetSdk = 36
-        versionCode = nextFixture ? 30 : 29
-        versionName = nextFixture ? '1.2.3' : '1.2.3-beta.2'
+        versionCode = nextFixture ? 31 : 30
+        versionName = nextFixture ? '1.2.4' : '1.2.3'
         manifestPlaceholders = [appLabel: '@string/app_name']
         testInstrumentationRunner = 'androidx.test.runner.AndroidJUnitRunner'
     }

@@ -191,7 +191,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun channelSwitchPersistsWithoutStartupChecksAndReplacesTheOldOffer() {
-        val beta = "1.2.3-beta.3"
+        val beta = "1.2.4-beta.1"
         fun settings(app: UpdateActivity): Switch {
             ready(app)
             val root = requireNotNull(app.findViewById<View>(android.R.id.content))
@@ -214,7 +214,7 @@ class CastflowScreenshotsTest {
             toggle.performClick()
             val dialog = latest()
             awaitStatus { message(dialog).contains("Доступно обновление $beta") }
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.3-beta.2 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.3 · Бета-канал"))
             assertEquals(1, app.checks.get())
             assertEquals(0, app.downloadsStarted.get())
             dialog.dismiss()
@@ -241,7 +241,7 @@ class CastflowScreenshotsTest {
     }
 
     @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
-        val version = "1.2.3"
+        val version = "1.2.4"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { url ->
@@ -252,7 +252,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.3-beta.2 · Стабильный канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.3 · Стабильный канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
@@ -280,7 +280,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun quotaIsVisibleAndMissingApkKeepsTheInstallerBlocked() {
-        val version = "1.2.3"
+        val version = "1.2.4"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { ReleaseConnection(it, "", 429) }
@@ -306,7 +306,7 @@ class CastflowScreenshotsTest {
         try {
             Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
                 val app = c.get()
-                app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.3"))) }
+                app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.4"))) }
                 ready(app)
                 val dialog = aboutFromToolbar(app)
                 val download = dialog.requireViewById<TextView>(android.R.id.button1)
@@ -337,7 +337,7 @@ class CastflowScreenshotsTest {
                 } catch (_: InterruptedException) {
                     interrupted.countDown()
                 }
-                ReleaseConnection(it, releaseList(releaseJson("1.2.3")))
+                ReleaseConnection(it, releaseList(releaseJson("1.2.4")))
             }
             ready(app)
             val dialog = aboutFromToolbar(app)
