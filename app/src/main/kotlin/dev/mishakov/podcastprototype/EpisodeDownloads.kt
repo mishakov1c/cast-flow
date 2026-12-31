@@ -21,12 +21,8 @@ internal data class TransferView(
     val reason: String? = null
 )
 
-internal const val EPISODE_CAP = 512L * 1024 * 1024
-private const val TOTAL_CAP = 2L * 1024 * 1024 * 1024
 internal const val MIN_FREE_SPACE = 48L * 1024 * 1024
 internal const val DOWNLOAD_SPACE = "Недостаточно места для выпуска. Освободите место и повторите."
-internal const val DOWNLOAD_SIZE = "Выпуск больше 512 МБ и не помещается в загрузку."
-internal const val DOWNLOAD_LIMIT = "Загрузки достигли 2 ГБ. Удалите ненужные файлы."
 internal const val DOWNLOAD_STOPPED = "Загрузка прервана. Можно повторить."
 internal const val DOWNLOAD_MISSING = "Файл не удалось открыть. Скачайте выпуск ещё раз."
 
@@ -62,14 +58,14 @@ internal class DownloadFiles(private val root: File, private val free: () -> Lon
 
     fun prepare(id: String) {
         ensureDirectory()
-        checkSpace(id, 0L, -1L)
+        checkSpace(0L, -1L)
         mark(id, "pending")
     }
 
     fun snapshot(id: String): TransferView {
         val audio = file(id, "audio")
         if (file(id, "bad").exists()) return TransferView(TransferMode.FAILED, reason = DOWNLOAD_MISSING)
-        if (audio.isFile && audio.length() in 1L..EPISODE_CAP) {
+        if (audio.isFile && audio.length() > 0L) {
             val bytes = audio.length()
             return TransferView(TransferMode.READY, bytes, bytes)
         }
@@ -78,22 +74,21 @@ internal class DownloadFiles(private val root: File, private val free: () -> Lon
     }
 
     fun audio(id: String): File? =
-        file(id, "audio").takeIf { it.isFile && it.length() in 1L..EPISODE_CAP && !file(id, "bad").exists() }
+        file(id, "audio").takeIf { it.isFile && it.length() > 0L && !file(id, "bad").exists() }
 
-    fun checkSpace(id: String, copied: Long, total: Long) {
-        if (total > EPISODE_CAP || copied > EPISODE_CAP) throw Problem(DOWNLOAD_SIZE)
-        val size = maxOf(copied, total, 0L)
-        if (free() < MIN_FREE_SPACE + maxOf(0L, total - copied)) throw Problem(DOWNLOAD_SPACE)
-        val other = root.listFiles()?.filter { it.name.endsWith(".audio") && it.name != "$id.audio" }
-            ?.sumOf { it.length().coerceIn(0L, TOTAL_CAP) } ?: 0
-        if (other + size > TOTAL_CAP) throw Problem(DOWNLOAD_LIMIT)
+    /** Use real usable space, not a quota. Subtraction avoids overflow from untrusted lengths. */
+    fun checkSpace(copied: Long, total: Long, nextBytes: Int = 0) {
+        val usable = free()
+        val remaining = if (total > copied) total - copied else 0L
+        val required = maxOf(remaining, nextBytes.toLong())
+        if (usable < MIN_FREE_SPACE || required > usable - MIN_FREE_SPACE) throw Problem(DOWNLOAD_SPACE)
     }
 
     fun part(id: String, token: UUID) = file(id, "$token.part")
 
     fun commit(id: String, partial: File) {
         val size = partial.length()
-        if (size !in 1L..EPISODE_CAP) throw IOException()
+        if (size <= 0L) throw IOException()
         // After the move the cache either contains the older validated file or the new complete file.
         Files.move(partial.toPath(), file(id, "audio").toPath(),
             StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
@@ -206,13 +201,16 @@ internal class EpisodeDownloads private constructor(context: Context) {
         try {
             if (task.canceled) throw InterruptedIOException()
             FileOutputStream(partial).use { out ->
-                task.transport.copyEpisode(task.episode.audio, out, { task.canceled }) { bytes, total ->
+                task.transport.copyEpisode(task.episode.audio, out, { task.canceled },
+                    beforeWrite = { copied, total, nextBytes ->
+                        synchronized(this) {
+                            if (task.canceled || tasks[task.key] !== task) throw InterruptedIOException()
+                            files.checkSpace(copied, total, nextBytes)
+                        }
+                    }) { bytes, total ->
                     synchronized(this) {
                         if (task.canceled || tasks[task.key] !== task) throw InterruptedIOException()
-                        val old = task.view
-                        if (bytes == 0L || bytes / (4L * 1024 * 1024) != old.bytes / (4L * 1024 * 1024)) {
-                            files.checkSpace(task.key, bytes, total)
-                        }
+                        if (bytes == 0L) files.checkSpace(0L, total)
                         task.view = TransferView(TransferMode.DOWNLOADING, bytes, total)
                         val now = SystemClock.elapsedRealtime()
                         if (bytes == 0L || now - task.changedAt >= 500L) {

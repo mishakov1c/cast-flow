@@ -230,10 +230,11 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
         throw Problem("Слишком много перенаправлений. Проверьте ссылку.")
     }
 
-    /** Full, bounded transfer. No URL or header from an RSS response is exposed in status text. */
+    /** Full streamed transfer; the caller checks real storage before each write. No URL or header is exposed in status text. */
     @Throws(IOException::class)
     internal fun copyEpisode(
         source: String, output: OutputStream, canceled: () -> Boolean,
+        beforeWrite: (Long, Long, Int) -> Unit = { _, _, _ -> },
         progress: (Long, Long) -> Unit
     ) {
         val end = System.nanoTime() + TimeUnit.MINUTES.toNanos(30)
@@ -249,7 +250,6 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
             val encoding = conn.contentEncoding
             if (!encoding.isNullOrEmpty() && !encoding.equals("identity", true)) throw IOException()
             val expected = conn.contentLengthLong
-            if (expected > EPISODE_CAP) throw Problem(DOWNLOAD_SIZE)
             if (expected == 0L) throw IOException()
             var bytes = 0L
             progress(bytes, expected)
@@ -261,10 +261,12 @@ class Transport(private val connector: Connector = Connector { openPublic(it) })
                     check()
                     if (count < 0) break
                     if (count == 0) throw IOException()
-                    bytes += count
-                    if (bytes > EPISODE_CAP) throw Problem(DOWNLOAD_SIZE)
-                    if (expected >= 0 && bytes > expected) throw IOException()
+                    if (bytes > Long.MAX_VALUE - count) throw IOException()
+                    if (expected >= 0 && count.toLong() > expected - bytes) throw IOException()
+                    beforeWrite(bytes, expected, count)
+                    check()
                     output.write(chunk, 0, count)
+                    bytes += count
                     progress(bytes, expected)
                 }
             }
