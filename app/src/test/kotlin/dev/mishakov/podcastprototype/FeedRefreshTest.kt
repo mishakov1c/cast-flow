@@ -116,11 +116,13 @@ class FeedRefreshTest {
         val count = java.util.concurrent.atomic.AtomicInteger()
         val bodyReads = java.util.concurrent.atomic.AtomicInteger()
         val transport = Transport { url ->
+            // HttpURLConnection returns the same status for repeated getResponseCode calls.
+            val request = count.incrementAndGet()
             object : Samples.Connection(url, Samples.rss(Samples.SONG + Samples.SONG.replace("1.mp3", "2.mp3"))) {
                 override fun getHeaderField(name: String): String? =
                     if (name.equals("ETag", true)) "\"stable\"" else super.getHeaderField(name)
                 override fun getResponseCode(): Int {
-                    return if (count.incrementAndGet() == 1) {
+                    return if (request == 1) {
                         assertNull(getRequestProperty("If-None-Match")); 200
                     } else {
                         assertEquals("\"stable\"", getRequestProperty("If-None-Match")); 304

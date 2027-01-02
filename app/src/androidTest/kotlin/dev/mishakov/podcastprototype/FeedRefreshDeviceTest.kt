@@ -109,7 +109,9 @@ class FeedRefreshDeviceTest {
         fun waitFor(condition: () -> Boolean) {
             val deadline = SystemClock.elapsedRealtime() + 20_000
             while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
-            assertTrue(condition())
+            assertTrue("Scheduled check: requests=${calls.get()}, bodies=${bodies.get()}, last=${prefs.getLong("last", 0L)}, " +
+                "updated=${prefs.getInt("updated", -1)}, unchanged=${prefs.getInt("unchanged", -1)}, " +
+                "failed=${prefs.getInt("failed", -1)}, notificationsAllowed=${manager.areNotificationsEnabled()}", condition())
         }
         try {
             probe.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
@@ -118,8 +120,10 @@ class FeedRefreshDeviceTest {
             runtime.store.save(Podcast(source, "Новости", listOf(old)), false)
             runtime.feedTransport = Transport { url ->
                 check(url.toString() == source)
+                // Transport may read the HTTP status twice; a single connection must not change status.
+                val request = calls.incrementAndGet()
                 object : HttpURLConnection(url) {
-                    override fun getResponseCode(): Int = if (calls.incrementAndGet() == 1) {
+                    override fun getResponseCode(): Int = if (request == 1) {
                         check(getRequestProperty("If-None-Match") == null); 200
                     } else {
                         check(getRequestProperty("If-None-Match") == "\"news\""); 304

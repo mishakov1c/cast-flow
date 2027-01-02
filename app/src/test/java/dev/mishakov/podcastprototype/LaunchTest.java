@@ -284,7 +284,7 @@ public class LaunchTest {
             tap(tag(a,"Воспроизвести: Звук & город"));
             assertNotNull(a.pending);
             assertEquals(0,a.mediaHits.get());
-            tap(tag(a,"Отменить загрузку: Звук & город"));
+            tap(tag(a,"Отменить запуск воспроизведения: Звук & город"));
             a.deliver(a.pending);
             shadowOf(Looper.getMainLooper()).idleFor(400,TimeUnit.MILLISECONDS);
             assertEquals(0,a.mediaHits.get());
