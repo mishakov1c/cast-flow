@@ -203,7 +203,21 @@ class CompactUiDeviceScreenshots {
                     assertTrue(sorter.performClick())
                 }
                 shot(prefix, "downloads-sort")
-                probe.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                // Dismiss using the actual negative button in the sort dialog. The global
+                // Back action can be consumed by a newly initialized IME on clean AVDs.
+                val cancelDeadline = SystemClock.uptimeMillis() + 5_000
+                var canceledSort = false
+                while (!canceledSort && SystemClock.uptimeMillis() < cancelDeadline) {
+                    val root = probe.uiAutomation.rootInActiveWindow
+                    val button = root?.findAccessibilityNodeInfosByText("Отмена")?.firstOrNull {
+                        it.className?.toString() == "android.widget.Button" &&
+                            it.text?.toString()?.equals("Отмена", ignoreCase = true) == true
+                    }
+                    if (button != null) canceledSort = button.performAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                    if (!canceledSort) SystemClock.sleep(50)
+                }
+                assertTrue("Sort dialog's actual Cancel button was not clickable", canceledSort)
                 probe.waitForIdleSync()
                 // The dismiss animation can still intercept a real tap after the dialog is gone
                 // from the activity tree. Wait for the window to regain focus and finish animating.
@@ -213,11 +227,13 @@ class CompactUiDeviceScreenshots {
                     scenario.onActivity { hasWindowFocus = it.hasWindowFocus() }
                     if (!hasWindowFocus) SystemClock.sleep(50)
                 }
-                assertTrue("Downloads window did not regain focus after closing sort menu", hasWindowFocus)
+                assertTrue("Downloads window did not regain focus after closing sort menu; active=" +
+                    probe.uiAutomation.rootInActiveWindow?.let { "${it.packageName}/${it.className}" }, hasWindowFocus)
                 SystemClock.sleep(400)
                 probe.waitForIdleSync()
                 val coverBounds = Rect()
                 scenario.onActivity { app ->
+                    assertEquals(DownloadOrder.Mode.OLDEST, app.audio.order.mode)
                     val titles = views(app.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
                     assertTrue(titles.contains("Скачанные выпуски · 2") && titles.contains("В очереди"))
                     val nodes = views(app.window.decorView)
