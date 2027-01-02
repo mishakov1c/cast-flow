@@ -107,9 +107,22 @@ jobs:
             bash tools/ci_capture_episode_identity.sh
             bash tools/ci_capture_refresh.sh
             bash tools/ci_verify_beta_upgrade.sh
+      # After the historical APK migration loop, start a clean emulator rather
+      # than reusing the long-running Android process/graphics state.
+      - name: Verify native media artwork and compact UI on a fresh Android 35 emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          force-avd-creation: true
+          emulator-boot-timeout: 360
+          disable-animations: true
+          script: |
+            bash tools/ci_capture_media_artwork.sh
             bash tools/ci_capture_compact_ui.sh
             bash tools/ci_capture_episode_download.sh
-            bash tools/ci_capture_media_artwork.sh
 
       - name: Require device cases and verify both APK identities
         run: |
