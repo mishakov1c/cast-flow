@@ -196,7 +196,13 @@ internal class EpisodeDownloads private constructor(context: Context) {
         inform(it.key, true)
     }
 
+    // Keep this Unit-returning API for historical APK probes compiled against it.
     fun run(task: Task, progress: () -> Unit) {
+        runWithResult(task, progress)
+    }
+
+    /** True only for this task's atomic transition to a complete local file. */
+    fun runWithResult(task: Task, progress: () -> Unit): Boolean {
         val partial = files.part(task.key, task.token)
         try {
             if (task.canceled) throw InterruptedIOException()
@@ -228,6 +234,7 @@ internal class EpisodeDownloads private constructor(context: Context) {
                 tasks.remove(task.key)
                 inform(task.key, true)
             }
+            return true
         } catch (failure: Exception) {
             synchronized(this) {
                 if (tasks[task.key] === task && !task.canceled) {
@@ -237,6 +244,7 @@ internal class EpisodeDownloads private constructor(context: Context) {
                     failed(task, explanation)
                 }
             }
+            return false
         } finally {
             partial.delete()
         }

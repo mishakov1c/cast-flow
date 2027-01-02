@@ -88,7 +88,7 @@ class FeedRefreshTest {
         save(other)
         store.position(old, 12_300)
         assertTrue(store.markListened(old, true))
-        val urls = mutableListOf<String>()
+        val urls = java.util.Collections.synchronizedList(mutableListOf<String>())
         val xml = Samples.rss(Samples.SONG + Samples.SONG.replace("1.mp3", "2.mp3"))
         val transport = Transport { url ->
             urls.add(url.toString())
@@ -96,7 +96,11 @@ class FeedRefreshTest {
         }
         val batch = FeedBatch(runtime, downloads, transport, null) { true }
         repeat(2) {
-            assertEquals(FeedBatch.Result(2, 1, 0), batch.run(0))
+            val result = requireNotNull(batch.run(0))
+            assertEquals(2, result.total)
+            assertEquals(1, result.updated)
+            assertEquals(1, result.failed)
+            assertEquals(if (it == 0) 1 else 0, result.episodes.size)
             val state = store.load()
             assertEquals(3, state.feed.size)
             assertEquals(12_300, state.position(old))
@@ -104,7 +108,38 @@ class FeedRefreshTest {
             assertEquals("Ранее", state.shows.getValue(other.source).episodes.single().title)
             assertEquals(0, downloads.pending())
         }
-        assertEquals(listOf(old.source, other.source, old.source, other.source), urls)
+        assertEquals(mapOf(old.source to 2, other.source to 2), urls.groupingBy { it }.eachCount())
+    }
+
+    @Test fun backgroundUsesConditionalRequestsAndDoesNotReadUnchangedRssBody() {
+        save(old)
+        val count = java.util.concurrent.atomic.AtomicInteger()
+        val bodyReads = java.util.concurrent.atomic.AtomicInteger()
+        val transport = Transport { url ->
+            object : Samples.Connection(url, Samples.rss(Samples.SONG + Samples.SONG.replace("1.mp3", "2.mp3"))) {
+                override fun getHeaderField(name: String): String? =
+                    if (name.equals("ETag", true)) "\"stable\"" else super.getHeaderField(name)
+                override fun getResponseCode(): Int {
+                    return if (count.incrementAndGet() == 1) {
+                        assertNull(getRequestProperty("If-None-Match")); 200
+                    } else {
+                        assertEquals("\"stable\"", getRequestProperty("If-None-Match")); 304
+                    }
+                }
+                override fun getInputStream(): java.io.InputStream {
+                    bodyReads.incrementAndGet()
+                    return super.getInputStream()
+                }
+            }
+        }
+        val batch = FeedBatch(runtime, downloads, transport, null) { true }
+        assertEquals(1, batch.run(0)?.updated)
+        val unchanged = requireNotNull(batch.run(0))
+        assertEquals(1, unchanged.unchanged)
+        assertTrue(unchanged.episodes.isEmpty())
+        assertEquals(2, count.get())
+        assertEquals(1, bodyReads.get())
+        assertEquals(2, store.load().feed.size)
     }
 
     @Test fun noRequestWhenStoppedOrMeteredAndLateResultCannotOverwrite() {

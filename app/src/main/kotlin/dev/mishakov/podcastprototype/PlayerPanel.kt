@@ -61,14 +61,15 @@ internal class PlayerLayout(context: Context, private val d: Design, private val
 
 class PlayerPanel(private val app: MainActivity, private val d: Design) {
     companion object {
+        // Preparation is still the Play/Pause toggle: pressing it again cancels the
+        // pending start or decoder load. Never introduce a transient Stop glyph.
         fun glyph(p: Playback, pending: Boolean = false): String = when {
-            p.loading || pending -> "stop"
-            p.playing -> "pause"
+            p.loading || pending || p.playing -> "pause"
             else -> "play"
         }
 
         fun action(p: Playback, pending: Boolean = false): String = when {
-            p.loading || pending -> "Отменить загрузку"
+            p.loading || pending -> "Отменить запуск воспроизведения"
             p.playing -> "Пауза"
             else -> "Воспроизвести"
         }
@@ -305,8 +306,11 @@ class PlayerPanel(private val app: MainActivity, private val d: Design) {
             bar.isIndeterminate = waiting
             bar.max = maxOf(1, player.duration)
             bar.progress = if (player.duration > 0) player.position else 0
-            caption.text = if (waiting && player.error == null) "Загрузка аудио…"
-                else app.getString(R.string.progress_line, clock(player.position), ep.show)
+            // The thin indeterminate progress line already communicates preparation.
+            // Keep the elapsed time and show name in place instead of flashing another
+            // caption on short waits (including a resume from a downloaded episode).
+            val line = app.getString(R.string.progress_line, clock(player.position), ep.show)
+            if (!android.text.TextUtils.equals(caption.text, line)) caption.text = line
         }
         seek?.let { slider ->
             slider.isEnabled = player.duration > 0 && !waiting

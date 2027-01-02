@@ -191,7 +191,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun channelSwitchPersistsWithoutStartupChecksAndReplacesTheOldOffer() {
-        val beta = "1.2.4-beta.1"
+        val beta = "1.3.0-beta.2"
         fun settings(app: UpdateActivity): Switch {
             ready(app)
             val root = requireNotNull(app.findViewById<View>(android.R.id.content))
@@ -214,7 +214,7 @@ class CastflowScreenshotsTest {
             toggle.performClick()
             val dialog = latest()
             awaitStatus { message(dialog).contains("Доступно обновление $beta") }
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.3 · Бета-канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.3.0-beta.1 · Бета-канал"))
             assertEquals(1, app.checks.get())
             assertEquals(0, app.downloadsStarted.get())
             dialog.dismiss()
@@ -241,7 +241,7 @@ class CastflowScreenshotsTest {
     }
 
     @Test fun oneTapChecksAndOnlyConfirmationStartsTheDownload() {
-        val version = "1.2.4"
+        val version = "1.3.0"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { url ->
@@ -252,7 +252,7 @@ class CastflowScreenshotsTest {
             ready(app)
             assertEquals("Castflow", app.applicationInfo.loadLabel(app.packageManager).toString())
             val dialog = aboutFromToolbar(app)
-            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.2.3 · Стабильный канал"))
+            assertNotNull(label(requireNotNull(dialog.window).decorView, "Castflow 1.3.0-beta.1 · Стабильный канал"))
             val check = dialog.requireViewById<TextView>(android.R.id.button1)
             assertEquals(0, app.downloadsStarted.get())
             awaitStatus { check.text.toString() == "Скачать APK" }
@@ -280,7 +280,7 @@ class CastflowScreenshotsTest {
     @Test
     @Config(qualifiers = "w320dp-h640dp-mdpi")
     fun quotaIsVisibleAndMissingApkKeepsTheInstallerBlocked() {
-        val version = "1.2.4"
+        val version = "1.3.0"
         Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
             val app = c.get()
             app.response = { ReleaseConnection(it, "", 429) }
@@ -306,7 +306,7 @@ class CastflowScreenshotsTest {
         try {
             Robolectric.buildActivity(UpdateActivity::class.java).setup().use { c ->
                 val app = c.get()
-                app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.4"))) }
+                app.response = { ReleaseConnection(it, releaseList(releaseJson("1.3.0"))) }
                 ready(app)
                 val dialog = aboutFromToolbar(app)
                 val download = dialog.requireViewById<TextView>(android.R.id.button1)
@@ -337,7 +337,7 @@ class CastflowScreenshotsTest {
                 } catch (_: InterruptedException) {
                     interrupted.countDown()
                 }
-                ReleaseConnection(it, releaseList(releaseJson("1.2.4")))
+                ReleaseConnection(it, releaseList(releaseJson("1.3.0")))
             }
             ready(app)
             val dialog = aboutFromToolbar(app)
@@ -349,7 +349,7 @@ class CastflowScreenshotsTest {
             assertTrue(interrupted.await(4, TimeUnit.SECONDS))
             awaitStatus { !dialog.isShowing }
             app.updatePreferences.includeBeta = true
-            app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.3"), releaseJson("1.2.3-beta.2"))) }
+            app.response = { ReleaseConnection(it, releaseList(releaseJson("1.2.3"), releaseJson("1.3.0-beta.1"))) }
             val reopened = aboutFromToolbar(app)
             awaitStatus { message(reopened) == "Установлена последняя версия" }
             val window = requireNotNull(reopened.window)
@@ -373,20 +373,29 @@ class CastflowScreenshotsTest {
             shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
         }
         layout()
-        val initial = bounds(mini) to bounds(button)
-        fun check(action: String) {
+        val ep = requireNotNull(app.player.episode)
+        val title = requireNotNull(label(mini, ep.title))
+        val captionText = app.getString(R.string.progress_line, PlayerPanel.clock(app.player.position), ep.show)
+        val caption = requireNotNull(label(mini, captionText))
+        val progress = descendants(mini).filterIsInstance<android.widget.ProgressBar>().single()
+        val initial = listOf(mini, button, title, caption, progress).map(::bounds)
+        fun check(action: String, waiting: Boolean = false) {
             layout()
             assertEquals(action, button.contentDescription)
-            assertEquals(initial, bounds(mini) to bounds(button))
+            assertEquals(initial, listOf(mini, button, title, caption, progress).map(::bounds))
+            assertEquals(ep.title, title.text.toString())
+            assertEquals(captionText, caption.text.toString())
+            assertEquals(waiting, progress.isIndeterminate)
+            assertNull(label(mini, "Загрузка аудио…"))
         }
         app.player.loading = true
-        check("Отменить загрузку")
-        assertNotNull(label(mini, "Загрузка аудио…"))
+        check("Отменить запуск воспроизведения", waiting = true)
+        assertEquals("pause", PlayerPanel.glyph(app.player))
         snapshot(root, "mini-loading.png")
         app.player.loading = false
         app.player.playing = true
         check("Пауза")
-        assertNull(label(mini, "Загрузка аудио…"))
+        assertEquals("pause", PlayerPanel.glyph(app.player))
         app.player.playing = false
         check("Воспроизвести")
         app.player.playing = true
@@ -398,6 +407,146 @@ class CastflowScreenshotsTest {
         assertNotNull(label(mini, failure))
         app.player.error = null
         check("Воспроизвести")
+    }
+
+    /** Hold the service acknowledgement so the first tap visibly stays pending. */
+    class PendingPlaybackActivity : MainActivity() {
+        var requested: android.content.Intent? = null
+        override fun requestPlaybackService(intent: android.content.Intent): Boolean {
+            requested = intent
+            return true
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-night-mdpi")
+    fun pendingPlaybackKeepsCaptionAndSecondTapCancelsStart() {
+        val source = "https://example.invalid/pending.xml"
+        val ep = Podcast.Episode(source, "Подкаст с длинным названием", "Длинное название выпуска, которое сокращается в мини-плеере",
+            "https://example.invalid/pending.mp3", 7200, 1797235200000, "")
+        Library(RuntimeEnvironment.getApplication()).use { store ->
+            store.save(Podcast(source, ep.show, listOf(ep)), false)
+            store.position(ep, 5_339_000)
+        }
+        Robolectric.buildActivity(PendingPlaybackActivity::class.java).setup().use { controller ->
+            val app = controller.get()
+            ready(app)
+            app.section(true)
+            shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+            val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+            val button = descendants(root).single { it.contentDescription == "Воспроизвести" }
+            val mini = requireNotNull(button.parent).parent as View
+            val captionText = app.getString(R.string.progress_line, PlayerPanel.clock(app.player.position), ep.show)
+            val caption = requireNotNull(label(mini, captionText))
+            val title = requireNotNull(label(mini, ep.title))
+            fun bounds(v: View) = Rect().also { assertTrue(v.getGlobalVisibleRect(it)) }
+            val initial = listOf(mini, button, title, caption).map(::bounds)
+            val position = app.player.position
+            assertTrue(button.performClick())
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+            assertTrue(app.playbackPending)
+            assertEquals("pause", PlayerPanel.glyph(app.player, app.playbackPending))
+            assertEquals("Отменить запуск воспроизведения", button.contentDescription)
+            assertEquals(initial, listOf(mini, button, title, caption).map(::bounds))
+            assertEquals(captionText, caption.text.toString())
+            val ticket = requireNotNull(requireNotNull(app.requested).getStringExtra(EpisodePlaybackService.TICKET))
+            assertTrue(button.performClick())
+            shadowOf(Looper.getMainLooper()).idleFor(80, TimeUnit.MILLISECONDS)
+            assertFalse(app.playbackPending)
+            assertFalse(app.player.loading || app.player.playing)
+            assertEquals(position, app.player.position)
+            assertEquals("Воспроизвести", button.contentDescription)
+            assertEquals("play", PlayerPanel.glyph(app.player, app.playbackPending))
+            assertEquals(initial, listOf(mini, button, title, caption).map(::bounds))
+            // The slow foreground service cannot revive the canceled request.
+            assertNull(app.audio.take(ticket))
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-night-mdpi")
+    fun episodeListArtworkTogglesPlaybackSeparatelyFromRowAndMenu() {
+        val context = RuntimeEnvironment.getApplication()
+        val source = "https://example.invalid/list-play.xml"
+        val show = "Тестовый подкаст"
+        val ep = Podcast.Episode(source, show, "Выпуск для прослушивания",
+            "https://example.invalid/list-play.wav", 120, 1797235200000, "")
+        val queued = Podcast.Episode(source, show, "Ещё загружается",
+            "https://example.invalid/list-queued.wav", 90, 1796630400000, "")
+        Library(context).use { store ->
+            store.save(Podcast(source, show, listOf(ep, queued)), false)
+            store.position(ep, 20_000)
+        }
+        val waveform = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(38).put("WAVEfmt ".toByteArray()).putInt(16)
+            putShort(1).putShort(1).putInt(8000).putInt(16000).putShort(2).putShort(16)
+            put("data".toByteArray()).putInt(2).putShort(0)
+        }.array()
+        val transport = Transport(Transport.Connector { url ->
+            assertEquals(ep.audio, url.toString())
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = 200
+                override fun getContentType() = "audio/wav"
+                override fun getContentLengthLong() = waveform.size.toLong()
+                override fun getInputStream() = ByteArrayInputStream(waveform)
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        })
+        val downloads = EpisodeDownloads.get(context)
+        assertTrue(downloads.enqueue(ep, transport))
+        downloads.run(requireNotNull(downloads.next())) {}
+        assertEquals(TransferMode.READY, downloads.view(ep).mode)
+        assertTrue(downloads.enqueue(queued, transport))
+        try {
+            Robolectric.buildActivity(PendingPlaybackActivity::class.java).setup().use { controller ->
+                val app = controller.get()
+                ready(app)
+                val root = requireNotNull(app.findViewById<View>(android.R.id.content))
+                for (shelf in listOf("feed", "subscription", "downloads")) {
+                    when (shelf) {
+                        "feed" -> app.section(true)
+                        "subscription" -> { app.section(false); app.details(app.library.shows.getValue(source)) }
+                        else -> app.downloaded()
+                    }
+                    shadowOf(Looper.getMainLooper()).idleFor(100, TimeUnit.MILLISECONDS)
+                    val play = descendants(root).single { it.contentDescription == "Воспроизвести выпуск: " + ep.title }
+                    val row = play.parent as ViewGroup
+                    assertTrue(play.isClickable && play.width >= 48 && play.height >= 48)
+                    val separate = descendants(row).single { it.contentDescription ==
+                        (if (shelf == "downloads") "Удалить скачанное: " else "Действия выпуска: ") + ep.title }
+                    assertEquals(listOf(play, separate), descendants(row).filter { it !== row && it.isClickable }.toList())
+                    // Clicking the art/placeholder toggles the actual Activity's playback
+                    // request, not its details route. The foreground service is held by the test.
+                    assertTrue(play.performClick())
+                    assertTrue(ep.same(app.player.episode) && app.playbackPending && app.preview == null)
+                    assertEquals("Отменить запуск выпуска: " + ep.title, play.contentDescription)
+                    val origin = context.getSharedPreferences("playback", android.content.Context.MODE_PRIVATE)
+                        .getString("downloads-origin", "").orEmpty()
+                    assertEquals(shelf == "downloads", origin in episodeKeys(ep))
+                    val ticket = requireNotNull(requireNotNull(app.requested).getStringExtra(EpisodePlaybackService.TICKET))
+                    assertNotNull(app.audio.take(ticket))
+                    app.player.playing = true
+                    app.changed(true)
+                    assertEquals("Пауза выпуска: " + ep.title, play.contentDescription)
+                    assertTrue(play.performClick())
+                    assertFalse(app.player.playing || app.playbackPending)
+                    assertEquals("Воспроизвести выпуск: " + ep.title, play.contentDescription)
+                    assertTrue(row.performClick())
+                    assertTrue(ep.same(app.preview) && !app.player.playing && !app.playbackPending)
+                    app.goBack()
+                    if (shelf == "downloads") {
+                        val notReady = descendants(root).single { it.contentDescription == "Выпуск ещё не скачан: " + queued.title }
+                        assertTrue(notReady.performClick())
+                        assertTrue(ep.same(app.player.episode) && !app.playbackPending)
+                    }
+                }
+            }
+        } finally {
+            downloads.cancel(queued)
+            downloads.delete(ep)
+        }
     }
 
     @Test fun downloadsAndTheFullPlayerFitOnATallPhone() {
@@ -448,8 +597,9 @@ class CastflowScreenshotsTest {
             val bin = bins.first { it.contentDescription == "Удалить скачанное: " + second.title }
             val row = bin.parent as ViewGroup
             assertTrue(row.isClickable && !row.isLongClickable)
-            assertEquals(listOf(bin), descendants(row).filter { it !== row && it.isClickable }.toList())
-            assertTrue(descendants(row).single { it is Design.Artwork }.parent === row)
+            val playTarget = descendants(row).single { it.contentDescription == "Воспроизвести выпуск: " + second.title }
+            assertEquals(listOf(playTarget, bin), descendants(row).filter { it !== row && it.isClickable }.toList())
+            assertTrue(descendants(row).single { it is Design.Artwork }.parent === playTarget)
             assertTrue(descendants(root).none { it.contentDescription?.startsWith("Воспроизвести: ") == true })
             assertTrue(bin.performClick())
             val confirm = ShadowAlertDialog.getLatestAlertDialog()
@@ -519,7 +669,8 @@ class CastflowScreenshotsTest {
     private fun assertEpisodeMarker(root: View, title: String, text: String, status: String) {
         val menu = descendants(root).single { it.contentDescription == "Действия выпуска: $title" }
         val row = menu.parent as ViewGroup
-        assertEquals(listOf(menu), descendants(row).filter { it !== row && it.isClickable }.toList())
+        val play = descendants(row).single { it.contentDescription == "Воспроизвести выпуск: $title" }
+        assertEquals(listOf(play, menu), descendants(row).filter { it !== row && it.isClickable }.toList())
         val marker = descendants(row).single { it.contentDescription == status }
         val duration = requireNotNull(label(row, text))
         val d = Design(root.context)
@@ -530,6 +681,7 @@ class CastflowScreenshotsTest {
         val icon = bounds(marker)
         assertTrue(row.isClickable && row.isFocusable && menu.isClickable && !marker.isClickable)
         assertTrue(row.height >= d.dp(48) && menu.width >= d.dp(48) && menu.height >= d.dp(48))
+        assertTrue(play.width >= d.dp(48) && play.height >= d.dp(48) && play.right <= menu.left)
         assertEquals(1, duration.lineCount)
         assertEquals(0, requireNotNull(duration.layout).getEllipsisCount(0))
         assertEquals(d.dp(6), icon.left - time.right)

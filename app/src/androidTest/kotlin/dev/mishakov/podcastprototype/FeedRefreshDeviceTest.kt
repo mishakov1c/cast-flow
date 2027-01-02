@@ -91,4 +91,76 @@ class FeedRefreshDeviceTest {
             prefs.edit().clear().commit()
         }
     }
+
+    @Test fun actualScheduledRefreshUsesValidatorAndPostsOnlyOneNewEpisodeNotice() {
+        val source = "https://example.invalid/notice.xml"
+        val manager = context.getSystemService(android.app.NotificationManager::class.java)
+        val prefs = FeedSchedule.prefs(context)
+        lateinit var runtime: PlaybackRuntime
+        probe.runOnMainSync { runtime = PlaybackRuntime.get(context) }
+        val original = runtime.feedTransport
+        val calls = AtomicInteger()
+        val bodies = AtomicInteger()
+        val old = Podcast.Episode(source, "Новости", "Раньше", "https://example.invalid/old.mp3", 10, 1)
+        val xml = """<rss version="2.0"><channel><title>Новости</title><item><title>Раньше</title>
+            <enclosure url="https://example.invalid/old.mp3" type="audio/mpeg" length="300"/></item>
+            <item><title>Сегодня</title><guid>new</guid><enclosure url="https://example.invalid/today.mp3" type="audio/mpeg"
+            length="300"/></item></channel></rss>""".toByteArray()
+        fun waitFor(condition: () -> Boolean) {
+            val deadline = SystemClock.elapsedRealtime() + 20_000
+            while (!condition() && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50)
+            assertTrue(condition())
+        }
+        try {
+            probe.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+            EpisodeAlerts.setNewEnabled(context, true)
+            manager.cancel(EpisodeAlerts.ID)
+            runtime.store.save(Podcast(source, "Новости", listOf(old)), false)
+            runtime.feedTransport = Transport { url ->
+                check(url.toString() == source)
+                object : HttpURLConnection(url) {
+                    override fun getResponseCode(): Int = if (calls.incrementAndGet() == 1) {
+                        check(getRequestProperty("If-None-Match") == null); 200
+                    } else {
+                        check(getRequestProperty("If-None-Match") == "\"news\""); 304
+                    }
+                    override fun getHeaderField(name: String): String? = if (name.equals("ETag", true)) "\"news\"" else null
+                    override fun getContentType() = "application/rss+xml"
+                    override fun getContentLengthLong() = xml.size.toLong()
+                    override fun getInputStream(): ByteArrayInputStream {
+                        bodies.incrementAndGet()
+                        return ByteArrayInputStream(xml)
+                    }
+                    override fun connect() = Unit
+                    override fun disconnect() = Unit
+                    override fun usingProxy() = false
+                }
+            }
+            assertTrue(FeedSchedule(1, false).applyTo(context))
+            shell("cmd jobscheduler run -f " + context.packageName + " " + FeedSchedule.ID)
+            waitFor { manager.activeNotifications.any { it.id == EpisodeAlerts.ID } }
+            val notification = manager.activeNotifications.single { it.id == EpisodeAlerts.ID }.notification
+            assertEquals("Новый выпуск", notification.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString())
+            assertEquals("Сегодня", notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+            assertEquals(EpisodeAlerts.CHANNEL, notification.channelId)
+            assertNotNull(notification.contentIntent)
+            val first = prefs.getLong("last", 0L)
+            manager.cancel(EpisodeAlerts.ID)
+            // Wait for the OS job to finish before explicitly dispatching the same job again.
+            waitFor { !context.getSystemService(JobScheduler::class.java).allPendingJobs.isEmpty() }
+            SystemClock.sleep(600)
+            shell("cmd jobscheduler run -f " + context.packageName + " " + FeedSchedule.ID)
+            waitFor { prefs.getLong("last", 0L) > first && prefs.getInt("unchanged", 0) == 1 }
+            assertEquals(2, calls.get())
+            assertEquals(1, bodies.get())
+            assertFalse(manager.activeNotifications.any { it.id == EpisodeAlerts.ID })
+            assertEquals(2, runtime.store.load().feed.size)
+        } finally {
+            FeedSchedule().applyTo(context)
+            runtime.feedTransport = original
+            runtime.disk.submit { runtime.store.remove(source) }.get()
+            prefs.edit().clear().commit()
+            manager.cancel(EpisodeAlerts.ID)
+        }
+    }
 }

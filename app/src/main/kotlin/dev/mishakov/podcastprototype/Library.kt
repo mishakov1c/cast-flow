@@ -73,6 +73,9 @@ class Library(context: Context) : SQLiteOpenHelper(
             try {
                 db.execSQL("CREATE TABLE IF NOT EXISTS episode_identity(channel TEXT NOT NULL, anchor TEXT NOT NULL, canonical TEXT NOT NULL, guid TEXT NOT NULL DEFAULT '', latest TEXT NOT NULL, PRIMARY KEY(channel,anchor), FOREIGN KEY(channel,anchor) REFERENCES episodes(channel,audio) ON DELETE CASCADE, FOREIGN KEY(channel,canonical) REFERENCES episodes(channel,audio) ON DELETE CASCADE)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS episode_identity_canonical ON episode_identity(channel,canonical)")
+                // Only subscription-scoped hashes and the latest publication date, no audio or URLs.
+                db.execSQL("CREATE TABLE IF NOT EXISTS rss_seen_episode(channel TEXT NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE, token TEXT NOT NULL, PRIMARY KEY(channel,token))")
+                db.execSQL("CREATE TABLE IF NOT EXISTS rss_notice_state(channel TEXT PRIMARY KEY NOT NULL REFERENCES podcasts(url) ON DELETE CASCADE, latest INTEGER NOT NULL)")
                 // New/legacy rows need one full response to learn GUIDs. A feed with no GUID
                 // still gets a durable sidecar row, so this never disables later valid 304s.
                 db.execSQL("UPDATE rss_snapshot SET endpoint=NULL,etag=NULL,modified=NULL WHERE source IN (SELECT DISTINCT e.channel FROM episodes e LEFT JOIN episode_identity i ON i.channel=e.channel AND i.anchor=e.audio WHERE i.anchor IS NULL)")
@@ -162,20 +165,24 @@ class Library(context: Context) : SQLiteOpenHelper(
 
     /** Shared disk executor; cache evidence is committed atomically with RSS rows. */
     internal fun commitRefresh(source: String, before: RefreshSnapshot, read: FeedRead,
-                               keepOffline: (Podcast.Episode) -> Boolean): RefreshOutcome? {
+                               keepOffline: (Podcast.Episode) -> Boolean): RefreshOutcome? =
+        commitRefreshDetailed(source, before, read, keepOffline)?.outcome
+
+    internal fun commitRefreshDetailed(source: String, before: RefreshSnapshot, read: FeedRead,
+                                      keepOffline: (Podcast.Episode) -> Boolean): FeedCommit? {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val current = refreshSnapshot(source) ?: return RefreshOutcome.FAILED
-            if (current.identity != before.identity) return RefreshOutcome.FAILED
+            val current = refreshSnapshot(source) ?: return FeedCommit(RefreshOutcome.FAILED)
+            if (current.identity != before.identity) return FeedCommit(RefreshOutcome.FAILED)
             val show = read.show
             if (show == null) {
                 if (before.validator == null || current.validator != before.validator) return null
                 db.setTransactionSuccessful()
-                return RefreshOutcome.UNCHANGED
+                return FeedCommit(RefreshOutcome.UNCHANGED)
             }
-            if (show.source != source) return RefreshOutcome.FAILED
-            save(show, true, keepOffline)
+            if (show.source != source) return FeedCommit(RefreshOutcome.FAILED)
+            val newEpisodes = saveWithHistory(show, true, keepOffline)
             val fields = ContentValues().apply {
                 put("endpoint", read.validator?.endpoint)
                 put("etag", read.validator?.etag)
@@ -183,7 +190,7 @@ class Library(context: Context) : SQLiteOpenHelper(
             }
             check(db.update("rss_snapshot", fields, "source=? AND identity=?", arrayOf(source, before.identity)) == 1)
             db.setTransactionSuccessful()
-            return RefreshOutcome.UPDATED
+            return FeedCommit(RefreshOutcome.UPDATED, newEpisodes)
         } finally { db.endTransaction() }
     }
 
@@ -203,6 +210,16 @@ class Library(context: Context) : SQLiteOpenHelper(
     @Throws(Problem::class)
     @JvmOverloads
     fun save(show: Podcast, refresh: Boolean, keepOffline: (Podcast.Episode) -> Boolean = { false }) {
+        saveWithHistory(show, refresh, keepOffline)
+    }
+
+    private fun noticeKey(ep: Podcast.Episode): String =
+        episodeKey(ep.source, if (ep.guid.isNotEmpty()) "guid:" + ep.guid else "anchor:" + ep.storageAudio)
+
+    /** Compare canonical identities, not titles or enclosure URLs. Keep hashes even when RSS rotates
+     * older unplayed items out of the local library; unsubscribe cascades the history. */
+    private fun saveWithHistory(show: Podcast, refresh: Boolean,
+                                keepOffline: (Podcast.Episode) -> Boolean): List<Podcast.Episode> {
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -260,6 +277,27 @@ class Library(context: Context) : SQLiteOpenHelper(
                     })
                 }
             }
+            // Seed the previous library on upgrade and seed new subscriptions without alerting.
+            fun remember(ep: Podcast.Episode): Boolean =
+                db.insertWithOnConflict("rss_seen_episode", null, ContentValues().apply {
+                    put("channel", show.source); put("token", noticeKey(ep))
+                }, SQLiteDatabase.CONFLICT_IGNORE) != -1L
+            previous.forEach { remember(it.episode) }
+            val last = db.rawQuery("SELECT latest FROM rss_notice_state WHERE channel=?", where)
+                .use { if (it.moveToFirst()) it.getLong(0) else 0L }
+            val watermark = maxOf(last, previous.maxOfOrNull { it.episode.published } ?: 0L)
+            val anchors = previous.mapTo(hashSetOf()) { it.episode.storageAudio }
+            val fresh = mutableListOf<Podcast.Episode>()
+            for (item in resolved) {
+                val ep = item.episode
+                val unseen = remember(ep)
+                if (refresh && previous.isNotEmpty() && unseen && item.anchor !in anchors &&
+                    (ep.published == 0L || ep.published >= watermark)) fresh.add(ep)
+            }
+            db.insertWithOnConflict("rss_notice_state", null, ContentValues().apply {
+                put("channel", show.source)
+                put("latest", maxOf(watermark, resolved.maxOfOrNull { it.episode.published } ?: 0L))
+            }, SQLiteDatabase.CONFLICT_REPLACE)
             show.confirmedRssAlias?.let { alias ->
                 // A refresh must not rewrite identities or join previously separate subscriptions.
                 if (sourceFor(db, alias)?.let { it == show.source } != false)
@@ -268,6 +306,7 @@ class Library(context: Context) : SQLiteOpenHelper(
                     }, SQLiteDatabase.CONFLICT_IGNORE)
             }
             db.setTransactionSuccessful()
+            return fresh
         } finally {
             db.endTransaction()
         }

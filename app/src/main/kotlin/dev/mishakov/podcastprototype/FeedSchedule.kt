@@ -22,7 +22,7 @@ internal data class FeedSchedule(val hours: Int = 0, val unmetered: Boolean = tr
 
     companion object {
         const val ID = 8321
-        val intervals = listOf(0, 3, 6, 12, 24)
+        val intervals = listOf(0, 1, 3, 6, 12, 24)
         fun prefs(context: Context) = context.getSharedPreferences("feed-refresh", Context.MODE_PRIVATE)
 
         fun read(context: Context): FeedSchedule {
@@ -34,6 +34,7 @@ internal data class FeedSchedule(val hours: Int = 0, val unmetered: Boolean = tr
 
     fun description(): String = when (hours) {
         0 -> "Выключено"
+        1 -> "Каждый час"
         3 -> "Каждые 3 часа"
         24 -> "Раз в сутки"
         else -> "Каждые $hours часов"
@@ -94,7 +95,11 @@ internal fun MainActivity.feedScheduleDialog(design: Design, updated: () -> Unit
         val count = prefs.getInt("updated", 0)
         val total = prefs.getInt("total", 0)
         design.gap(content, 10)
-        design.line(content, design.label("Последняя проверка · $time\nОбновлено $count из $total", 14, design.muted))
+        val unchanged = prefs.getInt("unchanged", -1)
+        val failed = prefs.getInt("failed", -1)
+        val detail = if (unchanged >= 0 && failed >= 0)
+            "\nБез изменений: $unchanged · Ошибок: $failed" else ""
+        design.line(content, design.label("Последняя проверка · $time\nОбновлено $count из $total$detail", 14, design.muted))
     }
     val dialog = AlertDialog.Builder(this)
         .setTitle("Автообновление RSS")
@@ -105,6 +110,7 @@ internal fun MainActivity.feedScheduleDialog(design: Design, updated: () -> Unit
         if (choice.applyTo(this)) {
             dialog.dismiss()
             updated()
+            if (choice.hours > 0 && EpisodeAlerts.newEnabled(this)) EpisodeAlerts.requestOnce(this)
         } else Toast.makeText(this, "Не удалось изменить расписание. Повторите позже.", Toast.LENGTH_LONG).show()
     }
 }

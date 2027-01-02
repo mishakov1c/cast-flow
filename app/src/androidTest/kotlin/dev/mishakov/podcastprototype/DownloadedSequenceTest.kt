@@ -29,6 +29,13 @@ import org.junit.runner.RunWith
 /** One real UI → order → offline end-of-stream → status/filter pass on a disposable Android 35. */
 @RunWith(AndroidJUnit4::class)
 class DownloadedSequenceTest {
+    @org.junit.Before fun allowNotificationsOnTestDevice() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName,
+                android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private val instrument = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrument.targetContext
     private val feed = "https://example.invalid/download-order.xml"

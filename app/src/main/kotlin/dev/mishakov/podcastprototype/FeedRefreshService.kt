@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
-/** Fetch one feed at a time. The cursor prevents slow sources starving the tail of a large library. */
+/** Share the fast refresh path with the UI and rotate long/slow libraries. */
 internal class FeedBatch(
     private val runtime: PlaybackRuntime,
     private val downloads: EpisodeDownloads,
@@ -20,43 +20,36 @@ internal class FeedBatch(
     private val networkAllowed: () -> Boolean = { true },
     private val active: () -> Boolean
 ) {
-    data class Result(val total: Int, val updated: Int, val next: Int)
+    data class Result(val total: Int, val updated: Int, val next: Int,
+                      val unchanged: Int = 0, val failed: Int = 0,
+                      val episodes: List<Podcast.Episode> = emptyList())
 
     fun run(cursor: Int): Result? {
-        if (!active()) return null
+        if (!active() || !networkAllowed()) return null
         val end = SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(6)
         val sources = runtime.disk.submit<List<String>> {
             runtime.store.opmlSubscriptions().map { it.url }
         }.get()
         if (sources.isEmpty()) return Result(0, 0, 0)
         val start = cursor.coerceIn(sources.indices)
-        var updated = 0
-        var attempted = 0
-        while (attempted < sources.size && SystemClock.elapsedRealtime() < end) {
-            if (Thread.currentThread().isInterrupted || !active() || !networkAllowed()) return null
-            val source = sources[(start + attempted) % sources.size]
-            attempted++
-            try {
-                val feed = requireNotNull(transport.refreshFeed(source, null, active, networkAllowed, runtime.refreshLimits).show)
-                if (!active()) return null
-                val saved = runtime.disk.submit<Boolean> {
-                    if (!active()) return@submit false
-                    // Use the existing refresh-only transaction. It never recreates a removed feed.
-                    runtime.store.save(feed, true) { downloads.retain(it) || it.same(selected) }
-                    runtime.feedRevision++
-                    true
-                }.get()
-                if (!saved) return null
-                updated++
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                return null
-            } catch (_: Exception) {
-                // Never log feed URLs, exception messages or contents. Retry next cycle.
-            }
-        }
-        if (!active() || Thread.currentThread().isInterrupted) return null
-        return Result(sources.size, updated, (start + attempted) % sources.size)
+        val ordered = sources.drop(start) + sources.take(start)
+        val cancellation = RefreshCancellation(runtime.refreshDisconnects)
+        val episodes = java.util.concurrent.ConcurrentLinkedQueue<Podcast.Episode>()
+        val finished = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        var progress = RefreshProgress(sources.size)
+        try {
+            val result = FeedRefreshRunner(runtime, downloads, transport,
+                { it.same(selected) }, { active() && SystemClock.elapsedRealtime() < end },
+                networkAllowed, cancellation).run(ordered, { episodes.addAll(it) },
+                { finished.add(it) }) { progress = it }
+            if (!active() || !networkAllowed() || Thread.currentThread().isInterrupted) return null
+            if (result == null && SystemClock.elapsedRealtime() < end) return null
+            val completed = result ?: progress
+            val next = if (result != null) start else
+                (start + ordered.indexOfFirst { it !in finished }.coerceAtLeast(1)) % sources.size
+            return Result(sources.size, completed.updated, next, completed.unchanged, completed.failed,
+                episodes.toList())
+        } finally { cancellation.cancel() }
     }
 }
 
@@ -97,7 +90,9 @@ class FeedRefreshService : JobService() {
                         if (active() && outcome != null && outcome.total > 0) {
                             prefs.edit().putLong("last", System.currentTimeMillis())
                                 .putInt("updated", outcome.updated).putInt("total", outcome.total)
+                                .putInt("unchanged", outcome.unchanged).putInt("failed", outcome.failed)
                                 .putInt("cursor", outcome.next).apply()
+                            EpisodeAlerts.postNew(this, outcome.episodes)
                         }
                         running = null
                         task = null

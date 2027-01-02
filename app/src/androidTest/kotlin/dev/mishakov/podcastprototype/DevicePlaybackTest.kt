@@ -34,6 +34,13 @@ import org.junit.runner.RunWith
 /** Runs only on a disposable Android emulator. No real feed, account or media file. */
 @RunWith(AndroidJUnit4::class)
 class DevicePlaybackTest {
+    @org.junit.Before fun allowNotificationsOnTestDevice() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName,
+                android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private fun views(root: View): Sequence<View> = sequence {
         yield(root)
         if (root is ViewGroup) {

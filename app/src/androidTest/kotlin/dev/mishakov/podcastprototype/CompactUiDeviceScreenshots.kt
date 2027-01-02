@@ -217,7 +217,6 @@ class CompactUiDeviceScreenshots {
                 SystemClock.sleep(400)
                 probe.waitForIdleSync()
                 val coverBounds = Rect()
-                var previous: Podcast.Episode? = null
                 scenario.onActivity { app ->
                     val titles = views(app.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }.toList()
                     assertTrue(titles.contains("Скачанные выпуски · 2") && titles.contains("В очереди"))
@@ -228,11 +227,11 @@ class CompactUiDeviceScreenshots {
                     val bin = nodes.first { it.contentDescription == "Удалить скачанное: " + seeded.first().title }
                     val row = bin.parent as ViewGroup
                     assertTrue(row.isClickable && !row.isLongClickable)
-                    assertEquals(listOf(bin), views(row).filter { it !== row && it.isClickable }.toList())
+                    val play = views(row).single { it.contentDescription == "Воспроизвести выпуск: " + seeded.first().title }
+                    assertEquals(listOf(play, bin), views(row).filter { it !== row && it.isClickable }.toList())
                     val cover = views(row).filterIsInstance<Design.Artwork>().single()
-                    assertTrue(!cover.isClickable && cover.getGlobalVisibleRect(coverBounds))
-                    assertTrue(cover.width >= Design(app).dp(48) && cover.height == cover.width)
-                    previous = app.player.episode
+                    assertTrue(cover.parent === play && cover.getGlobalVisibleRect(coverBounds))
+                    assertTrue(play.width >= Design(app).dp(48) && play.height >= Design(app).dp(48))
                 }
                 val down = SystemClock.uptimeMillis()
                 for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
@@ -241,15 +240,6 @@ class CompactUiDeviceScreenshots {
                     try { probe.sendPointerSync(event) } finally { event.recycle() }
                 }
                 probe.waitForIdleSync()
-                scenario.onActivity { app ->
-                    assertTrue("Artwork tap must open episode without starting playback; preview=${app.preview?.title}, current=${app.player.episode?.title}, previous=${previous?.title}, playing=${app.player.playing}, loading=${app.player.loading}", seeded.first().same(app.preview) && app.player.episode === previous &&
-                        !app.player.playing && !app.player.loading)
-                    val play = views(app.window.decorView).first { it.contentDescription == "Воспроизвести: " + seeded.first().title }
-                    assertTrue(play.width >= Design(app).dp(48) && play.height >= Design(app).dp(48))
-                    assertTrue(play.performClick())
-                    app.goBack()
-                    assertTrue(app.offlineShelf && app.preview == null)
-                }
                 fun await(label: String, condition: (MainActivity) -> Boolean) {
                     val until = SystemClock.elapsedRealtime() + 15_000
                     while (SystemClock.elapsedRealtime() < until) {
@@ -260,7 +250,23 @@ class CompactUiDeviceScreenshots {
                     }
                     throw AssertionError(label)
                 }
-                await("Synthetic offline playback did not start") { seeded.first().same(it.player.episode) && it.player.playing }
+                await("Artwork tap must start offline audio, not open the episode") {
+                    seeded.first().same(it.player.episode) && it.player.playing && it.preview == null
+                }
+                scenario.onActivity { app ->
+                    click(app, "Пауза выпуска: " + seeded.first().title)
+                }
+                await("Artwork Pause did not work") { !it.player.playing && it.preview == null }
+                scenario.onActivity { app ->
+                    val bin = views(app.window.decorView).first { it.contentDescription == "Удалить скачанное: " + seeded.first().title }
+                    assertTrue((bin.parent as View).performClick())
+                    assertTrue("Row click must still open details without playback",
+                        seeded.first().same(app.preview) && !app.player.playing)
+                    app.goBack()
+                    assertTrue(app.offlineShelf && app.preview == null)
+                    click(app, "Воспроизвести выпуск: " + seeded.first().title)
+                }
+                await("Artwork Play did not resume offline audio") { seeded.first().same(it.player.episode) && it.player.playing && it.preview == null }
                 shot(prefix, "downloads")
                 shot(prefix, "mini-playing")
                 scenario.onActivity { app ->

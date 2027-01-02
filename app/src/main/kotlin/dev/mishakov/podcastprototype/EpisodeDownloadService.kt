@@ -50,6 +50,7 @@ class EpisodeDownloadService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Загрузка выпусков", NotificationManager.IMPORTANCE_LOW)
         )
+        DownloadCompletionAlerts.createChannel(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -82,7 +83,13 @@ class EpisodeDownloadService : Service() {
             while (!Thread.currentThread().isInterrupted) {
                 val task = downloads.next() ?: break
                 main.post(::refresh)
-                downloads.run(task) { main.post(::refresh) }
+                // The result is an actual committed transfer, not merely a READY snapshot
+                // (an alias or a historical copy can also be READY).
+                val completed = downloads.runWithResult(task) { main.post(::refresh) }
+                if (completed) main.post {
+                    if (!destroyed && downloads.offline(task.episode) != null)
+                        DownloadCompletionAlerts.post(this, task.episode)
+                }
             }
             main.post {
                 draining = false

@@ -16,6 +16,7 @@ internal data class FeedValidator(val endpoint: String, val etag: String?, val m
 }
 internal data class FeedRead(val show: Podcast?, val validator: FeedValidator?)
 internal enum class RefreshOutcome { UPDATED, UNCHANGED, FAILED }
+internal data class FeedCommit(val outcome: RefreshOutcome, val episodes: List<Podcast.Episode> = emptyList())
 internal data class RefreshProgress(val total: Int, val updated: Int = 0, val unchanged: Int = 0, val failed: Int = 0) {
     val done get() = updated + unchanged + failed
     fun add(outcome: RefreshOutcome) = when (outcome) {
@@ -106,5 +107,44 @@ internal class ManualRefresh(private val workers: ExecutorService) {
         } finally {
             running.keys.forEach { it.cancel(true) }
         }
+    }
+}
+
+/** Common conditional-request and transactional commit path for foreground and scheduled batches. */
+internal class FeedRefreshRunner(
+    private val runtime: PlaybackRuntime,
+    private val downloads: EpisodeDownloads,
+    private val transport: Transport,
+    private val keepPlaying: (Podcast.Episode) -> Boolean,
+    private val active: () -> Boolean,
+    private val networkAllowed: () -> Boolean = { true },
+    private val cancellation: RefreshCancellation
+) {
+    fun run(sources: List<String>, onEpisodes: (List<Podcast.Episode>) -> Unit = {},
+            onFinished: (String) -> Unit = {}, progress: (RefreshProgress) -> Unit): RefreshProgress? {
+        if (!active() || !networkAllowed()) return null
+        val snapshots = runtime.disk.submit<Map<String, Library.RefreshSnapshot?>> {
+            sources.associateWith(runtime.store::refreshSnapshot)
+        }.get()
+        val allowed = { active() && networkAllowed() }
+        return ManualRefresh(runtime.refreshWorkers).run(sources, allowed, { source ->
+            try {
+                val before = snapshots[source]
+                if (before == null || !allowed()) RefreshOutcome.FAILED else {
+                    fun read(validator: FeedValidator?) = transport.refreshFeed(
+                        source, validator, active, networkAllowed, runtime.refreshLimits, cancellation)
+                    fun commit(value: FeedRead): FeedCommit? = runtime.disk.submit<FeedCommit?> {
+                        if (!allowed()) return@submit FeedCommit(RefreshOutcome.FAILED)
+                        runtime.store.commitRefreshDetailed(source, before, value) { downloads.retain(it) || keepPlaying(it) }
+                            .also { committed ->
+                                if (committed?.outcome == RefreshOutcome.UPDATED) runtime.feedRevision++
+                            }
+                    }.get()
+                    val outcome = commit(read(before.validator)) ?: if (allowed()) commit(read(null)) else null
+                    if (outcome != null && outcome.episodes.isNotEmpty()) onEpisodes(outcome.episodes)
+                    outcome?.outcome ?: RefreshOutcome.FAILED
+                }
+            } finally { onFinished(source) }
+        }, progress)
     }
 }

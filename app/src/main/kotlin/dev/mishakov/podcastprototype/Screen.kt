@@ -128,6 +128,9 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
     private var previewPlay: Pair<Podcast.Episode, Button>? = null
     private var previewDownload: Pair<Podcast.Episode, EpisodeDownloadAction>? = null
     private val transfers = mutableMapOf<String, Pair<Podcast.Episode, TextView>>()
+    private data class RowPlayback(val episode: Podcast.Episode, val downloaded: Boolean,
+                                   val button: FrameLayout, val glyph: Design.Symbol, val hasCover: Boolean)
+    private val rowPlayback = mutableListOf<RowPlayback>()
     private val history = ArrayDeque<Anchor>()
     private var rssSheet: Dialog? = null
     private var search: SubscriptionSearch? = null
@@ -262,6 +265,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         previewPlay = null
         previewDownload = null
         transfers.clear()
+        rowPlayback.clear()
         submit = null
         address = null
         message = null
@@ -519,6 +523,25 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         item("Автообновление RSS · " + FeedSchedule.read(app).description()) {
             app.feedScheduleDialog(d, ::refreshEpisodes)
         }
+        group("Уведомления")
+        fun notice(label: String, checked: Boolean, download: Boolean) {
+            d.line(body, Switch(app).apply {
+                text = label
+                textSize = 15f
+                setTextColor(d.text)
+                setSingleLine(false)
+                switchPadding = d.dp(12)
+                minimumHeight = d.dp(48)
+                background = d.rounded(d.card, 7)
+                d.pad(this, 12, 8)
+                isChecked = checked
+                setOnCheckedChangeListener { _, enabled -> app.setEpisodeNotice(download, enabled) }
+            })
+            divider(body)
+        }
+        notice("Новые выпуски", EpisodeAlerts.newEnabled(app), false)
+        notice("Скачанные выпуски", EpisodeAlerts.downloadsEnabled(app), true)
+        if (!EpisodeAlerts.permitted(app)) item("Разрешить уведомления Android", app::openNotificationSettings)
         group("Приложение")
         item("Проверить обновления", app::updates)
         d.line(body, Switch(app).apply {
@@ -858,6 +881,7 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             rowCovers.clear()
             anchors.clear()
             transfers.clear()
+            rowPlayback.clear()
             val q = query.trim()
             val matching = items.filter { it.title.contains(q, true) || showPodcast && it.show.contains(q, true) }
             val sorted = if (key in episodeAscending) matching.sortedWith(compareBy({ it.published == 0L }, { it.published }))
@@ -950,9 +974,42 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
                 downloaded || app.resources.configuration.screenWidthDp < 360 -> 36
                 else -> 42
             }
-            if (showPodcast || (ep.artwork.isNotBlank() && ep.artwork != showArt)) {
-                val cover = rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, !downloaded)
-                if (downloaded) cover.cornerRadiusPx = d.dp(10).toFloat()
+            val hasCover = showPodcast || (ep.artwork.isNotBlank() && ep.artwork != showArt)
+            if (!downloaded || !arrangingDownloads) {
+                // Keep the cover's compact visual size, but independently reserve a
+                // 48dp accessible Play/Pause target. The rest of the row opens details.
+                val target = d.add(row, object : FrameLayout(app) {
+                    override fun getAccessibilityClassName(): CharSequence = "android.widget.Button"
+                }, 48, 48)
+                if (hasCover) {
+                    val cover = rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, !downloaded)
+                    if (downloaded) cover.cornerRadiusPx = d.dp(10).toFloat()
+                    target.addView(cover, FrameLayout.LayoutParams(d.dp(edge), d.dp(edge), Gravity.CENTER))
+                }
+                // When the show's own art is already in the header, a compact play
+                // glyph provides the same action without duplicating that artwork.
+                val glyph = d.symbol("play", if (hasCover) Color.WHITE else d.buttonText).apply {
+                    glyphDp = if (hasCover) 15 else 18
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    background = d.rounded(if (hasCover) 0xB3000000.toInt() else d.accent, 50)
+                }
+                val glyphEdge = if (hasCover) 26 else 32
+                target.addView(glyph, FrameLayout.LayoutParams(d.dp(glyphEdge), d.dp(glyphEdge), Gravity.CENTER))
+                d.tap(target, Color.TRANSPARENT, 10, null) {
+                    val active = ep.same(app.player.episode) &&
+                        (app.player.playing || app.player.loading || app.playbackPending)
+                    if (downloaded && !active && app.downloads.offline(ep) == null) {
+                        android.widget.Toast.makeText(app, "Выпуск ещё не скачан", android.widget.Toast.LENGTH_SHORT).show()
+                    } else app.play(ep, downloaded)
+                }
+                val control = RowPlayback(ep, downloaded, target, glyph, hasCover)
+                rowPlayback.add(control)
+                bindRowPlayback(control)
+                d.gap(row, if (downloaded) 7 else 3)
+            } else if (hasCover) {
+                // Dragging downloads has its own independent controls; don't start audio.
+                val cover = rowCover(Design.Artwork(app, ep.show, false), ep.artwork, showArt, false)
+                cover.cornerRadiusPx = d.dp(10).toFloat()
                 d.add(row, cover, edge, edge)
                 d.gap(row, 7)
             }
@@ -1128,6 +1185,21 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
             View.GONE else View.VISIBLE
     }
 
+    private fun bindRowPlayback(control: RowPlayback) {
+        val selected = control.episode.same(app.player.episode)
+        val waiting = selected && (app.player.loading || app.playbackPending)
+        val active = waiting || selected && app.player.playing
+        val action = when {
+            waiting -> "Отменить запуск выпуска"
+            active -> "Пауза выпуска"
+            control.downloaded && app.downloads.offline(control.episode) == null -> "Выпуск ещё не скачан"
+            else -> "Воспроизвести выпуск"
+        }
+        control.button.contentDescription = "$action: ${control.episode.title}"
+        control.glyph.visibility = if (!control.hasCover || active) View.VISIBLE else View.GONE
+        control.glyph.set(if (active) "pause" else "play", "")
+    }
+
     fun bindPlayer(structural: Boolean) {
         if (structural && app.expanded && shownEpisode !== app.player.episode) {
             refreshEpisodes()
@@ -1135,12 +1207,13 @@ class Screen(private val app: MainActivity, private val shell: LinearLayout, pri
         }
         panel?.bind(structural)
         if (!structural) return
+        rowPlayback.forEach(::bindRowPlayback)
         val (episode, button) = previewPlay ?: return
         val selected = episode.same(app.player.episode)
         val name = if (selected) PlayerPanel.action(app.player, app.playbackPending) else "Воспроизвести"
         button.text = when (name) {
             "Воспроизвести" -> "Слушать"
-            "Отменить загрузку" -> "Отменить"
+            "Отменить запуск воспроизведения" -> "Пауза"
             else -> name
         }
         button.contentDescription = name + ": " + episode.title

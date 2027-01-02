@@ -39,6 +39,13 @@ import org.junit.runner.RunWith
 /** Real emulator MediaPlayer, foreground service and system media controls; only local synthetic bytes. */
 @RunWith(AndroidJUnit4::class)
 class BackgroundPlaybackTest {
+    @org.junit.Before fun allowNotificationsOnTestDevice() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrumentation.uiAutomation.grantRuntimePermission(instrumentation.targetContext.packageName,
+                android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     private val instrument = InstrumentationRegistry.getInstrumentation()
     private val context: Context get() = instrument.targetContext
     private val notifications get() = context.getSystemService(NotificationManager::class.java)

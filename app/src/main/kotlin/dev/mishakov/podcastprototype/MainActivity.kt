@@ -54,6 +54,7 @@ open class MainActivity : Activity(), Playback.Listener {
     private var seenFeedRevision = 0L
     private var disposed = false
     private var visible = false
+    private var pendingAlert: String? = null
     private var saving = false
     private var progressWarning = false
     @JvmField var library = Library.State()
@@ -84,6 +85,8 @@ open class MainActivity : Activity(), Playback.Listener {
     @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        pendingAlert = state?.getString("castflow-pending-alert") ?: EpisodeAlerts.target(intent)
+        EpisodeAlerts.createChannels(this)
         volumeControlStream = AudioManager.STREAM_MUSIC
         val design = Design(this)
         val surface = FrameLayout(this)
@@ -156,6 +159,7 @@ open class MainActivity : Activity(), Playback.Listener {
                     }
                     if (expanded || preview != null) screen.restoreDetails() else screen.restoreShelf()
                     if (catalogOpen && channel == null) catalog.enter()
+                    openPendingAlert()
                 }
             } catch (_: RuntimeException) {
                 post { screen.storageError(::recreate) }
@@ -165,6 +169,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
+        out.putString("castflow-pending-alert", pendingAlert)
         out.putBoolean("castflow-catalog", catalogOpen)
         out.putBoolean("castflow-timeline", timeline)
         out.putBoolean("castflow-offline", offlineShelf)
@@ -185,6 +190,7 @@ open class MainActivity : Activity(), Playback.Listener {
     override fun onStart() {
         super.onStart()
         visible = true
+        EpisodeAlerts.visible = true
         audio.feedGeneration++
         if (ready) reloadBackgroundChanges()
         artwork.visible = true
@@ -194,6 +200,38 @@ open class MainActivity : Activity(), Playback.Listener {
             screen.bindDownload("", true)
             screen.bindPlayer(true)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val token = EpisodeAlerts.target(intent) ?: return
+        pendingAlert = token
+        if (!ready) return
+        disk.execute {
+            val state = runCatching { store.load() }.getOrNull()
+            post {
+                if (state != null && !fetching && !saving) replaceLibrary(state)
+                openPendingAlert()
+            }
+        }
+    }
+
+    private fun openPendingAlert() {
+        val token = pendingAlert ?: return
+        if (!ready || disposed) return
+        if (saving || fetching) {
+            ui.postDelayed({ if (visible && !disposed) openPendingAlert() }, 200L)
+            return
+        }
+        pendingAlert = null
+        // Consume the intent, so recreation does not reopen the notification target.
+        intent = Intent(this, MainActivity::class.java)
+        openShelf(true, false)
+        if (token == EpisodeAlerts.FEED) return
+        val item = library.feed.firstOrNull { token in episodeKeys(it) }
+        if (item != null) openEpisode(item)
+        else toast("Выпуск больше не доступен. Открыта лента.")
     }
 
     private fun reloadBackgroundChanges() {
@@ -214,6 +252,7 @@ open class MainActivity : Activity(), Playback.Listener {
 
     override fun onStop() {
         visible = false
+        EpisodeAlerts.visible = false
         artwork.visible = false
         screen.rowArtworkVisible(false)
         downloads.removeListener(transferChanged)
@@ -412,24 +451,11 @@ open class MainActivity : Activity(), Playback.Listener {
         screen.refreshProgress(requireNotNull(manualProgress))
         feedRequest = requests.submit worker@ {
             try {
-                val snapshots = disk.submit<Map<String, Library.RefreshSnapshot?>> {
-                    feeds.associateWith(store::refreshSnapshot)
-                }.get()
                 var lastRendered = 0
                 var lastRenderAt = 0L
-                val result = ManualRefresh(audio.refreshWorkers).run(feeds, active, { source ->
-                    val before = snapshots[source]
-                    if (before == null || !active()) RefreshOutcome.FAILED else {
-                        val read = transport.refreshFeed(source, before.validator, active, limits = audio.refreshLimits, cancellation = cancellation)
-                        fun commit(value: FeedRead): RefreshOutcome? = disk.submit<RefreshOutcome?> {
-                            if (!active()) return@submit RefreshOutcome.FAILED
-                            store.commitRefresh(source, before, value) { downloads.retain(it) || it.same(playing) || it.same(player.episode) }
-                                .also { if (it == RefreshOutcome.UPDATED) audio.feedRevision++ }
-                        }.get()
-                        commit(read) ?: if (active()) commit(transport.refreshFeed(source, null, active,
-                            limits = audio.refreshLimits, cancellation = cancellation)) ?: RefreshOutcome.FAILED else RefreshOutcome.FAILED
-                    }
-                }) { progress ->
+                val result = FeedRefreshRunner(audio, downloads, transport,
+                    { it.same(playing) || it.same(player.episode) }, active,
+                    cancellation = cancellation).run(feeds) { progress ->
                     val updated = if (progress.updated > lastRendered && (progress.done == progress.total ||
                             android.os.SystemClock.elapsedRealtime() - lastRenderAt >= 350)) {
                         lastRendered = progress.updated
@@ -454,6 +480,7 @@ open class MainActivity : Activity(), Playback.Listener {
                         screen.refreshEpisodes()
                         screen.busy(false)
                         screen.refreshResult(result)
+                        openPendingAlert()
                     }
                 }
             } catch (_: InterruptedException) {
@@ -601,6 +628,17 @@ open class MainActivity : Activity(), Playback.Listener {
         if (!current.same(player.episode)) audio.select(current, library.position(current), downloaded = following)
         else if (!audio.playingOrLoading && !playbackPending) audio.setOrigin(following)
         togglePlayback()
+    }
+
+    internal fun setEpisodeNotice(download: Boolean, enabled: Boolean) {
+        if (download) EpisodeAlerts.setDownloadsEnabled(this, enabled)
+        else EpisodeAlerts.setNewEnabled(this, enabled)
+        if (enabled) EpisodeAlerts.requestOnce(this, explicit = true)
+    }
+
+    internal fun openNotificationSettings() {
+        runCatching { startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)) }
     }
 
     private fun replaceLibrary(state: Library.State) {
@@ -768,9 +806,11 @@ open class MainActivity : Activity(), Playback.Listener {
         if (!visible || saving) return
         try {
             val current = library.canonical(episode) ?: episode
-            if (downloads.enqueue(current, via) && !EpisodeDownloadService.request(this)) {
-                downloads.startFailed(current)
-                toast("Не удалось начать загрузку.")
+            if (downloads.enqueue(current, via)) {
+                if (!EpisodeDownloadService.request(this)) {
+                    downloads.startFailed(current)
+                    toast("Не удалось начать загрузку.")
+                } else if (EpisodeAlerts.downloadsEnabled(this)) EpisodeAlerts.requestOnce(this)
             }
         } catch (e: Exception) {
             toast(Problem.message(e, DOWNLOAD_SPACE))
