@@ -22,6 +22,7 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class EpisodeIdentityDeviceTest {
+    private fun stage(name: String) = android.util.Log.i("CastflowIdentityProbe", name)
     private val probe = InstrumentationRegistry.getInstrumentation()
     private val context get() = probe.targetContext
     private fun nodes(root: View): Sequence<View> = sequence {
@@ -36,6 +37,7 @@ class EpisodeIdentityDeviceTest {
         assertTrue(target.performClick())
     }
     private fun waitFor(scenario: ActivityScenario<MainActivity>, why: String, condition: (MainActivity) -> Boolean) {
+        stage("Wait: $why")
         val end = SystemClock.elapsedRealtime() + 25000
         while (SystemClock.elapsedRealtime() < end) {
             var okay = false
@@ -57,6 +59,7 @@ class EpisodeIdentityDeviceTest {
         ParcelFileDescriptor.AutoCloseInputStream(probe.uiAutomation.executeShellCommand("getprop ro.kernel.qemu")).use {
             assertEquals("1", it.bufferedReader().readText().trim())
         }
+        stage("Fixture database setup")
         val source = "https://example.invalid/identity.xml"
         val show = "Синтетический подкаст"
         val dateText = "Sat, 28 Nov 2026 10:00:00 +0700"
@@ -108,13 +111,16 @@ class EpisodeIdentityDeviceTest {
             downloads.run(requireNotNull(downloads.next())) {}
             assertEquals(TransferMode.READY,downloads.view(e).mode)
         }
+        stage("Download initial aliases")
         fetch(oldA); fetch(oldB); fetch(duplicateB)
         assertTrue(downloads.enqueue(oldC,transport)) // Existing task has old URL and old storage key.
         val order = DownloadOrder(context)
         assertTrue(order.changeMode(DownloadOrder.Mode.MANUAL))
         assertTrue(order.replace(listOf(episodeKey(oldB),episodeKey(oldA),episodeKey(duplicateB))))
         fun shot(name: String) {
+            stage("Screenshot: $name")
             probe.waitForIdleSync()
+            stage("Screenshot idle: $name")
             val image = requireNotNull(probe.uiAutomation.takeScreenshot())
             try {
                 File(requireNotNull(context.getExternalFilesDir("ac022-identity")), "$name.png").outputStream().use {
@@ -123,8 +129,10 @@ class EpisodeIdentityDeviceTest {
             } finally { image.recycle() }
         }
         try {
+            stage("Launch activity")
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 waitFor(scenario,"App launch") { it.ready }
+                stage("Open downloaded episode and play")
                 scenario.onActivity { app ->
                     MainActivity::class.java.getDeclaredField("transport").apply { isAccessible=true;set(app,transport) }
                     assertEquals(5,app.library.feed.size)
@@ -137,6 +145,7 @@ class EpisodeIdentityDeviceTest {
                 waitFor(scenario,"Old offline file did not play") { it.player.playing && oldA.same(it.player.episode) }
                 scenario.onActivity { app -> click(app,"Лента") }
                 shot("before")
+                stage("Refresh feed")
                 scenario.onActivity { app -> click(app,"Обновить все подписки") }
                 waitFor(scenario,"Feed refresh did not consolidate the confirmed legacy identities") {
                     !it.fetching && it.library.feed.size==3 && it.library.feed.all { e -> e.guid.startsWith("guid-") }
@@ -160,6 +169,7 @@ class EpisodeIdentityDeviceTest {
                 }
                 shot("after")
                 // Existing queued transfer finishes against the original anchor/file.
+                stage("Complete queued old URL")
                 downloads.run(requireNotNull(downloads.next())) {}
                 assertTrue(requests.contains(oldC.audio))
                 // Pruning cannot remove the hidden physical files.
@@ -184,6 +194,7 @@ class EpisodeIdentityDeviceTest {
                     assertTrue(app.player.playing && oldA.same(app.player.episode))
                     app.goBack()
                 }
+                stage("Recreate activity")
                 scenario.recreate()
                 waitFor(scenario,"Restart lost canonical rows or playback") {
                     it.ready && it.hasWindowFocus() && it.library.feed.size==3 && it.player.playing &&
@@ -212,11 +223,13 @@ class EpisodeIdentityDeviceTest {
                     click(app,"Загрузки")
                     click(app,"Удалить скачанное: " + oldB.title)
                 }
+                stage("Cancel alias deletion")
                 dialogButton("Отмена")
                 waitFor(scenario,"Cancel should keep both downloaded aliases") {
                     it.hasWindowFocus() && downloads.offline(oldB)!=null && downloads.offline(duplicateB)!=null
                 }
                 scenario.onActivity { app -> click(app,"Удалить скачанное: " + oldB.title) }
+                stage("Confirm alias deletion")
                 dialogButton("Удалить")
                 waitFor(scenario,"Explicit deletion must remove both copies but retain episode state") {
                     it.hasWindowFocus() && downloads.offline(oldB)==null && downloads.offline(duplicateB)==null &&
@@ -237,6 +250,7 @@ class EpisodeIdentityDeviceTest {
                 assertEquals(5,db.readableDatabase.rawQuery("SELECT COUNT(*) FROM episodes",null).use { it.moveToFirst();it.getInt(0) })
             }
         } finally {
+            stage("Cleanup")
             downloads.cancelAll(false)
         }
     }

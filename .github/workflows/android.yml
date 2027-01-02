@@ -104,11 +104,11 @@ jobs:
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -PciBetaProbe=true :app:assembleDebugAndroidTest
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain :app:signingReport > "$RUNNER_TEMP/castflow-debug-signing-report.txt"
             gradle --init-script "$GITHUB_WORKSPACE/tools/ci_maven_central_mirror.init.gradle" --console=plain -PciNextFixture=true :app:assembleRelease
+            bash tools/ci_capture_episode_identity.sh
             bash tools/ci_capture_refresh.sh
             bash tools/ci_verify_beta_upgrade.sh
             bash tools/ci_capture_compact_ui.sh
             bash tools/ci_capture_episode_download.sh
-            bash tools/ci_capture_episode_identity.sh
             bash tools/ci_capture_media_artwork.sh
 
       - name: Require device cases and verify both APK identities
